@@ -188,6 +188,11 @@ fn test_combobox_type_to_filter_and_arrow_select_in_context_picker_and_item_edit
         .unwrap();
     db.get_or_create_activity(&career.id, "Dartmouth Follow-up Email", 1)
         .unwrap();
+    let closed_act = db
+        .get_or_create_activity(&career.id, "Dartmouth Archived Draft", 1)
+        .unwrap();
+    db.toggle_activity_completed(closed_act.id.as_str())
+        .unwrap();
     db.add_space("School").unwrap();
     db.add_space("Work").unwrap();
 
@@ -218,6 +223,7 @@ fn test_combobox_type_to_filter_and_arrow_select_in_context_picker_and_item_edit
     assert!(frame.contains("Dartmouth Follow-up Email"));
     assert!(frame.contains("UMass Dartmouth Application"));
     assert!(!frame.contains("CSU East Bay CV"));
+    assert!(!frame.contains("Dartmouth Archived Draft"));
 
     // Arrow down twice to highlight "UMass Dartmouth Application" (prefix match comes first, substring second)
     app.on_key(key(KeyCode::Down));

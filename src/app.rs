@@ -124,6 +124,7 @@ pub struct App {
     pub spaces: Vec<String>,
     pub projects: Vec<Project>,
     pub filtered_projects: Vec<Project>,
+    pub open_activities: Vec<(ProjectId, String)>,
     pub project_activities: Vec<Activity>,
     pub selected_space_idx: usize, // 0 = All, 1..=spaces.len() = specific space
     pub selected_project_idx: usize,
@@ -188,6 +189,7 @@ impl App {
             spaces: Vec::new(),
             projects: Vec::new(),
             filtered_projects: Vec::new(),
+            open_activities: Vec::new(),
             project_activities: Vec::new(),
             selected_space_idx: 0,
             selected_project_idx: 0,
@@ -259,6 +261,7 @@ impl App {
             self.stats_space_idx = 0;
         }
         self.projects = self.db.list_projects(false).unwrap_or_default();
+        self.open_activities = self.db.list_open_activity_names().unwrap_or_default();
         self.filtered_projects = match self.selected_projects_space() {
             None => self.projects.clone(),
             Some(sp) => self
@@ -660,14 +663,19 @@ impl App {
         if p_trim.is_empty() {
             return Vec::new();
         }
-        let Ok(Some(proj)) = self.db.find_project_by_name_or_id(p_trim) else {
+        let Some(proj) = self
+            .projects
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(p_trim) || p.id.as_str() == p_trim)
+        else {
             return Vec::new();
         };
-        let acts = self
-            .db
-            .list_activities(Some(&proj.id), true)
-            .unwrap_or_default();
-        filter_ranked_matches(acts.into_iter().map(|a| a.name), act_query)
+        let open_for_proj = self
+            .open_activities
+            .iter()
+            .filter(|(pid, _)| pid == &proj.id)
+            .map(|(_, name)| name.clone());
+        filter_ranked_matches(open_for_proj, act_query)
     }
 
     pub fn open_context_picker(&mut self, session_id: Option<SessionId>) {

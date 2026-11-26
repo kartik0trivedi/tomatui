@@ -907,6 +907,20 @@ impl Database {
         }
     }
 
+    /// Lightweight, join-free query for caching open (`completed = 0`) activity names
+    /// in memory for zero-latency combobox filtering.
+    pub fn list_open_activity_names(&self) -> rusqlite::Result<Vec<(ProjectId, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.project_id, a.name
+             FROM activities a
+             JOIN projects p ON p.id = a.project_id
+             WHERE p.archived = 0 AND a.completed = 0
+             ORDER BY a.created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, ProjectId>(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
     pub fn toggle_activity_completed(
         &self,
         id_or_prefix: &str,

@@ -161,14 +161,16 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             f.render_widget(Paragraph::new(lines), inner);
         }
         ModalState::ItemEditor {
-            edit_id,
+            edit_project_id,
+            edit_activity_id,
             is_activity,
             name_buf,
             space_buf,
             est_buf,
             focus,
         } => {
-            let title = match (*is_activity, edit_id.is_some()) {
+            let is_editing = edit_project_id.is_some() || edit_activity_id.is_some();
+            let title = match (*is_activity, is_editing) {
                 (true, true) => " Edit Activity ",
                 (true, false) => " Add Activity ",
                 (false, true) => " Edit Project ",

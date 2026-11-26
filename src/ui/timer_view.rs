@@ -12,7 +12,7 @@ use ratatui::{
 };
 
 pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    if app.timer.status == TimerStatus::Idle {
+    if app.timer.status() == TimerStatus::Idle {
         render_opening(f, app, theme, area);
     } else {
         render_active(f, app, theme, area);
@@ -93,8 +93,12 @@ fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     ]);
     f.render_widget(Paragraph::new(plan_line), plan_rect);
 
-    // Primary Start CTA button
-    let btn_text = "   Enter · Start Focus   ";
+    // Primary Start CTA button (reflects whether Enter starts immediately or Space does)
+    let btn_text = if app.opening_focus == 2 {
+        "   Enter · Start Focus   "
+    } else {
+        "   Space · Start Focus   "
+    };
     let btn_w = btn_text.chars().count() as u16;
     let btn_x = area.x + (area.width.saturating_sub(btn_w)) / 2;
     let btn_rect = Rect::new(btn_x, v[7].y, btn_w, 1);
@@ -138,12 +142,12 @@ fn render_active(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         .split(area);
 
     // Top quiet status strip
-    let dot_color = if app.timer.status == TimerStatus::Running {
+    let dot_color = if app.timer.status() == TimerStatus::Running {
         theme.success
     } else {
         theme.warning
     };
-    let status_word = if app.timer.status == TimerStatus::Running {
+    let status_word = if app.timer.status() == TimerStatus::Running {
         app.timer.phase.label()
     } else {
         "Paused"
@@ -161,7 +165,7 @@ fn render_active(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     ]);
     f.render_widget(Paragraph::new(left_status), v[0]);
 
-    let end_time = (Local::now() + Duration::seconds(app.timer.time_remaining_secs as i64))
+    let end_time = (Local::now() + Duration::seconds(i64::from(app.timer.time_remaining_secs())))
         .format("Ends at %H:%M  ")
         .to_string();
     let end_w = end_time.len() as u16;
@@ -273,7 +277,7 @@ fn render_active(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     }
 
     // Clickable Pause / Stop buttons
-    let pause_lbl = if app.timer.status == TimerStatus::Running {
+    let pause_lbl = if app.timer.status() == TimerStatus::Running {
         " Space · Pause "
     } else {
         " Space · Resume "

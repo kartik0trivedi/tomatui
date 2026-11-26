@@ -34,7 +34,7 @@ fn test_all_views_and_modals_render_without_panic() {
     let mut terminal = Terminal::new(backend).unwrap();
 
     // 1. Opening View
-    assert_eq!(app.timer.status, TimerStatus::Idle);
+    assert_eq!(app.timer.status(), TimerStatus::Idle);
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     // 2. Plan modal (manual 3-number entry: 40m focus, 10m break, 3 batches)
@@ -62,7 +62,7 @@ fn test_all_views_and_modals_render_without_panic() {
 
     // 3. Start Active Countdown
     app.on_key(key(KeyCode::Char(' ')));
-    assert_eq!(app.timer.status, TimerStatus::Running);
+    assert_eq!(app.timer.status(), TimerStatus::Running);
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
     // 4. Switch through all tabs (Projects, History, Stats, Settings)
@@ -152,7 +152,7 @@ fn test_all_views_and_modals_render_without_panic() {
     assert!(matches!(
         app.modal,
         ModalState::ItemEditor {
-            edit_id: None,
+            edit_project_id: None,
             is_activity: false,
             ..
         }
@@ -171,7 +171,7 @@ fn test_all_views_and_modals_render_without_panic() {
     assert!(matches!(
         app.modal,
         ModalState::ItemEditor {
-            edit_id: Some(_),
+            edit_project_id: Some(_),
             is_activity: false,
             ..
         }

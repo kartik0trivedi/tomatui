@@ -1,5 +1,7 @@
 use crate::db::{Database, ImportPayload, SessionFilter, SessionStatus, StatsRange};
-use clap::{Parser, Subcommand};
+use crate::ipc::{self, IpcRequest};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -118,8 +120,45 @@ pub enum Command {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Inspect or control a live running tomatui TUI instance over Unix IPC
+    Live {
+        #[command(subcommand)]
+        action: LiveCmd,
+    },
+    /// Shorthand for `tomatui live status` — inspect the live running timer
+    Status,
+    /// Generate shell completion scripts (bash, zsh, fish, elvish, powershell)
+    Completions {
+        /// Target shell
+        shell: Shell,
+    },
     /// Print the active SQLite database path
     DbPath,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LiveCmd {
+    /// Query live countdown status
+    Status,
+    /// Pause the live timer
+    Pause,
+    /// Resume (or start) the live timer
+    Resume,
+    /// Toggle pause/resume on the live timer
+    Toggle,
+    /// Skip the current phase on the live timer
+    Skip,
+    /// Stop the current session and return to idle
+    Stop,
+    /// Switch active Space / Project / Activity on the live timer
+    Switch {
+        #[arg(long)]
+        space: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        activity: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -211,6 +250,9 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "stats",
     "import",
     "export",
+    "live",
+    "status",
+    "completions",
     "guide",
     "agent-help",
     "schema",
@@ -363,6 +405,38 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
             }
             Ok(CliDispatch::Handled)
         }
+        Some(Command::Completions { shell }) => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "tomatui", &mut std::io::stdout());
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Status) => {
+            let resp = ipc::send_request(&IpcRequest::Status)?;
+            print_live_response(&resp, json);
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Live { action }) => {
+            let req = match action {
+                LiveCmd::Status => IpcRequest::Status,
+                LiveCmd::Pause => IpcRequest::Pause,
+                LiveCmd::Resume => IpcRequest::Resume,
+                LiveCmd::Toggle => IpcRequest::Toggle,
+                LiveCmd::Skip => IpcRequest::Skip,
+                LiveCmd::Stop => IpcRequest::Stop,
+                LiveCmd::Switch {
+                    space,
+                    project,
+                    activity,
+                } => IpcRequest::Switch {
+                    space,
+                    project,
+                    activity,
+                },
+            };
+            let resp = ipc::send_request(&req)?;
+            print_live_response(&resp, json);
+            Ok(CliDispatch::Handled)
+        }
         Some(Command::Spaces { action }) => {
             match action {
                 SpaceCmd::List => {
@@ -483,9 +557,14 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                     if json {
                         println!("{}", serde_json::to_string_pretty(&proj).unwrap());
                     } else if let Some(ref sp) = proj.space {
-                        println!("Project ready: {} / {} ({})", sp, proj.name, &proj.id[..8]);
+                        println!(
+                            "Project ready: {} / {} ({})",
+                            sp,
+                            proj.name,
+                            proj.id.short()
+                        );
                     } else {
-                        println!("Project ready: {} ({})", proj.name, &proj.id[..8]);
+                        println!("Project ready: {} ({})", proj.name, proj.id.short());
                     }
                 }
                 ProjectCmd::Archive { project } => {
@@ -520,7 +599,7 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                         None
                     };
                     let acts = db
-                        .list_activities(proj_id.as_deref(), all)
+                        .list_activities(proj_id.as_ref(), all)
                         .map_err(|e| e.to_string())?;
                     if json {
                         println!(
@@ -537,7 +616,7 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                             let mark = if a.completed { "[x]" } else { "[ ]" };
                             println!(
                                 "{} {}  {:<18} {:<26} {}/{} ({}m)",
-                                &a.id[..8],
+                                a.id.short(),
                                 mark,
                                 a.project_name,
                                 a.name,
@@ -562,7 +641,7 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                             "Activity ready: {} / {} ({})",
                             proj.name,
                             act.name,
-                            &act.id[..8]
+                            act.id.short()
                         );
                     }
                 }
@@ -684,8 +763,8 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                     let updated = db
                         .edit_session(
                             &id,
-                            proj_opt.as_ref().map(|o| o.as_deref()),
-                            act_opt.as_ref().map(|o| o.as_deref()),
+                            proj_opt.as_ref().map(|o| o.as_ref()),
+                            act_opt.as_ref().map(|o| o.as_ref()),
                             status_opt,
                             notes.as_deref(),
                         )
@@ -804,6 +883,37 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
     }
 }
 
+fn print_live_response(resp: &ipc::IpcResponse, json: bool) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(resp).unwrap());
+        return;
+    }
+    if let Some(ref live) = resp.live {
+        let mins = live.remaining_secs / 60;
+        let secs = live.remaining_secs % 60;
+        let ctx = match (&live.space, &live.project, &live.activity) {
+            (Some(s), Some(p), Some(a)) => format!("{} · {} / {}", s, p, a),
+            (Some(s), Some(p), None) => format!("{} · {}", s, p),
+            (None, Some(p), Some(a)) => format!("{} / {}", p, a),
+            (None, Some(p), None) => p.clone(),
+            _ => "Unassigned".to_string(),
+        };
+        println!(
+            "{} · {} ({}/{}) · {:02}:{:02} ({}%) · {}",
+            live.status,
+            live.phase.label(),
+            live.current_batch,
+            live.total_batches,
+            mins,
+            secs,
+            live.progress_pct,
+            ctx
+        );
+    } else if let Some(ref msg) = resp.message {
+        println!("{}", msg);
+    }
+}
+
 pub fn agent_guide_json(db: &Database) -> serde_json::Value {
     serde_json::json!({
         "name": "tomatui",
@@ -901,6 +1011,15 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
                 "command": "tomatui start [PROJECT] [--space <SPACE>] [--activity <ACT>] [--duration <M>] [--batches <N>] [--break <M>]",
                 "shorthand": "tomatui PROJECT --25 --2",
                 "description": "Launch interactive TUI timer"
+            },
+            {
+                "command": "tomatui live status|pause|resume|toggle|skip|stop|switch --json",
+                "aliases": ["tomatui status --json"],
+                "description": "Query or steer a live running tomatui TUI instance over Unix domain socket IPC"
+            },
+            {
+                "command": "tomatui completions <bash|zsh|fish|elvish|powershell>",
+                "description": "Generate shell tab-completion scripts"
             },
             {
                 "command": "tomatui db-path --json",
@@ -1020,6 +1139,9 @@ mod tests {
             vec!["tomatui", "guide", "--json"],
             vec!["tomatui", "agent-help"],
             vec!["tomatui", "schema", "--json"],
+            vec!["tomatui", "status", "--json"],
+            vec!["tomatui", "live", "pause", "--json"],
+            vec!["tomatui", "completions", "zsh"],
         ] {
             let norm = normalize_shorthand_args(argv);
             let cli = Cli::try_parse_from(norm).unwrap();

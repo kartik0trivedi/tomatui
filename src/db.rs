@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::ids::{ActivityId, ProjectId, SessionId};
 use crate::timer::PomodoroPhase;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 use directories::ProjectDirs;
@@ -6,7 +7,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,7 +57,7 @@ impl SessionStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
-    pub id: String,
+    pub id: ProjectId,
     pub name: String,
     pub space: Option<String>,
     pub color: Option<String>,
@@ -69,8 +69,8 @@ pub struct Project {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Activity {
-    pub id: String,
-    pub project_id: String,
+    pub id: ActivityId,
+    pub project_id: ProjectId,
     pub project_name: String,
     pub name: String,
     pub estimated_pomodoros: u32,
@@ -82,11 +82,11 @@ pub struct Activity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
-    pub id: String,
-    pub project_id: Option<String>,
+    pub id: SessionId,
+    pub project_id: Option<ProjectId>,
     pub project_name: Option<String>,
     pub space: Option<String>,
-    pub activity_id: Option<String>,
+    pub activity_id: Option<ActivityId>,
     pub activity_name: Option<String>,
     pub phase: PomodoroPhase,
     pub status: SessionStatus,
@@ -99,7 +99,7 @@ pub struct SessionRecord {
 
 impl SessionRecord {
     pub fn short_id(&self) -> &str {
-        &self.id[..self.id.len().min(8)]
+        self.id.short()
     }
 
     pub fn actual_mins(&self) -> u32 {
@@ -566,14 +566,14 @@ impl Database {
             .map(ToString::to_string);
         if let Some(existing) = self.find_project_by_name_or_id(trimmed)? {
             if clean_space.is_some() && existing.space != clean_space {
-                self.set_project_space(&existing.id, clean_space.as_deref())?;
-                if let Some(updated) = self.find_project_by_name_or_id(&existing.id)? {
+                self.set_project_space(existing.id.as_str(), clean_space.as_deref())?;
+                if let Some(updated) = self.find_project_by_name_or_id(existing.id.as_str())? {
                     return Ok(updated);
                 }
             }
             return Ok(existing);
         }
-        let id = Uuid::new_v4().to_string();
+        let id = ProjectId::new();
         let now = Utc::now().to_rfc3339();
         if let Some(ref sp) = clean_space {
             let _ = self.add_space(sp);
@@ -670,13 +670,13 @@ impl Database {
 
     pub fn update_project(
         &self,
-        id: &str,
+        id: &ProjectId,
         new_name: &str,
         space: Option<&str>,
     ) -> rusqlite::Result<Option<Project>> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
-            return self.find_project_by_name_or_id(id);
+            return self.find_project_by_name_or_id(id.as_str());
         }
         let clean_space = space.map(str::trim).filter(|s| !s.is_empty());
         if let Some(sp) = clean_space {
@@ -686,7 +686,7 @@ impl Database {
             "UPDATE projects SET name = ?1, space = ?2 WHERE id = ?3",
             params![trimmed, clean_space, id],
         )?;
-        self.find_project_by_name_or_id(id)
+        self.find_project_by_name_or_id(id.as_str())
     }
 
     pub fn set_project_space(&self, query: &str, space: Option<&str>) -> rusqlite::Result<bool> {
@@ -799,12 +799,12 @@ impl Database {
 
     pub fn get_or_create_activity(
         &self,
-        project_id: &str,
+        project_id: &ProjectId,
         name: &str,
         estimated: u32,
     ) -> rusqlite::Result<Activity> {
         let trimmed = name.trim();
-        let existing: Option<String> = self
+        let existing: Option<ActivityId> = self
             .conn
             .query_row(
                 "SELECT id FROM activities WHERE project_id = ?1 AND name = ?2 COLLATE NOCASE",
@@ -813,11 +813,11 @@ impl Database {
             )
             .optional()?;
         if let Some(id) = existing {
-            if let Some(act) = self.get_activity_by_id(&id)? {
+            if let Some(act) = self.get_activity_by_id(id.as_str())? {
                 return Ok(act);
             }
         }
-        let id = Uuid::new_v4().to_string();
+        let id = ActivityId::new();
         let now = Utc::now().to_rfc3339();
         let est = estimated.clamp(1, 50);
         self.conn.execute(
@@ -825,7 +825,9 @@ impl Database {
              VALUES (?1, ?2, ?3, ?4, 0, ?5)",
             params![id, project_id, trimmed, est, now],
         )?;
-        Ok(self.get_activity_by_id(&id)?.expect("inserted activity"))
+        Ok(self
+            .get_activity_by_id(id.as_str())?
+            .expect("inserted activity"))
     }
 
     pub fn get_activity_by_id(&self, id_or_prefix: &str) -> rusqlite::Result<Option<Activity>> {
@@ -860,7 +862,7 @@ impl Database {
 
     pub fn list_activities(
         &self,
-        project_id: Option<&str>,
+        project_id: Option<&ProjectId>,
         include_completed: bool,
     ) -> rusqlite::Result<Vec<Activity>> {
         let mut sql = String::from(
@@ -917,25 +919,25 @@ impl Database {
             "UPDATE activities SET completed = ?1 WHERE id = ?2",
             params![next, act.id],
         )?;
-        self.get_activity_by_id(&act.id)
+        self.get_activity_by_id(act.id.as_str())
     }
 
     pub fn update_activity(
         &self,
-        id: &str,
+        id: &ActivityId,
         new_name: &str,
         estimated: u32,
     ) -> rusqlite::Result<Option<Activity>> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
-            return self.get_activity_by_id(id);
+            return self.get_activity_by_id(id.as_str());
         }
         let est = estimated.clamp(1, 50);
         self.conn.execute(
             "UPDATE activities SET name = ?1, estimated_pomodoros = ?2 WHERE id = ?3",
             params![trimmed, est, id],
         )?;
-        self.get_activity_by_id(id)
+        self.get_activity_by_id(id.as_str())
     }
 
     pub fn delete_activity(&self, id_or_prefix: &str) -> rusqlite::Result<bool> {
@@ -954,23 +956,25 @@ impl Database {
         &self,
         phase: PomodoroPhase,
         planned_mins: u32,
-        project_id: Option<&str>,
-        activity_id: Option<&str>,
+        project_id: Option<&ProjectId>,
+        activity_id: Option<&ActivityId>,
         notes: &str,
     ) -> rusqlite::Result<SessionRecord> {
-        let id = Uuid::new_v4().to_string();
+        let id = SessionId::new();
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
             "INSERT INTO sessions (id, project_id, activity_id, phase, status, planned_mins, actual_secs, started_at, ended_at, notes)
              VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, 0, ?6, NULL, ?7)",
             params![id, project_id, activity_id, phase.as_str(), planned_mins, now, notes],
         )?;
-        Ok(self.get_session_by_id(&id)?.expect("inserted session"))
+        Ok(self
+            .get_session_by_id(id.as_str())?
+            .expect("inserted session"))
     }
 
     pub fn finish_session(
         &self,
-        session_id: &str,
+        session_id: &SessionId,
         status: SessionStatus,
         actual_secs: u32,
     ) -> rusqlite::Result<()> {
@@ -1019,8 +1023,8 @@ impl Database {
     pub fn edit_session(
         &self,
         id_or_prefix: &str,
-        project_id: Option<Option<&str>>,
-        activity_id: Option<Option<&str>>,
+        project_id: Option<Option<&ProjectId>>,
+        activity_id: Option<Option<&ActivityId>>,
         status: Option<SessionStatus>,
         notes: Option<&str>,
     ) -> rusqlite::Result<Option<SessionRecord>> {
@@ -1028,11 +1032,11 @@ impl Database {
             return Ok(None);
         };
         let new_proj = match project_id {
-            Some(v) => v.map(ToString::to_string),
+            Some(v) => v.cloned(),
             None => existing.project_id.clone(),
         };
         let new_act = match activity_id {
-            Some(v) => v.map(ToString::to_string),
+            Some(v) => v.cloned(),
             None => existing.activity_id.clone(),
         };
         let new_status = status.unwrap_or(existing.status);
@@ -1050,7 +1054,7 @@ impl Database {
                 existing.id
             ],
         )?;
-        self.get_session_by_id(&existing.id)
+        self.get_session_by_id(existing.id.as_str())
     }
 
     pub fn delete_session(&self, id_or_prefix: &str) -> rusqlite::Result<bool> {
@@ -1110,7 +1114,7 @@ impl Database {
                         .as_deref()
                         .map(|n| n.eq_ignore_ascii_case(proj_q))
                         .unwrap_or(false)
-                        || s.project_id.as_deref() == Some(proj_q.as_str());
+                        || s.project_id.as_ref().map(ProjectId::as_str) == Some(proj_q.as_str());
                     if !matches {
                         return false;
                     }
@@ -1303,7 +1307,7 @@ impl Database {
             };
             out.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{},{}\n",
-                esc(&s.id),
+                esc(s.id.as_str()),
                 esc(&s.started_at),
                 esc(s.ended_at.as_deref().unwrap_or("")),
                 s.phase.as_str(),

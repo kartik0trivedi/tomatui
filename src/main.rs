@@ -15,6 +15,8 @@ use tomatui::{
     app::App,
     cli::{execute_cli, normalize_shorthand_args, Cli, CliDispatch},
     db::Database,
+    ipc::IpcServer,
+    term_osc::TermOsc,
     ui,
 };
 
@@ -35,6 +37,7 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        TermOsc::clear();
         let _ = disable_raw_mode();
         let _ = execute!(
             stdout(),
@@ -48,6 +51,7 @@ impl Drop for TerminalGuard {
 fn setup_panic_hook() {
     let orig = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        TermOsc::clear();
         let _ = disable_raw_mode();
         let _ = execute!(
             stdout(),
@@ -79,23 +83,32 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     setup_panic_hook();
     let _guard = TerminalGuard::acquire()?;
+    let ipc_server = IpcServer::bind_default();
+    let mut term_osc = TermOsc::new();
 
     let backend = CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut app = App::new(db, launch);
 
-    run_loop(&mut terminal, &mut app)?;
+    run_loop(&mut terminal, &mut app, ipc_server.as_ref(), &mut term_osc)?;
     Ok(())
 }
 
 fn run_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
+    ipc_server: Option<&IpcServer>,
+    term_osc: &mut TermOsc,
 ) -> Result<(), Box<dyn Error>> {
-    const TICK_RATE: Duration = Duration::from_millis(250);
+    const TICK_RATE: Duration = Duration::from_millis(100);
     let mut last_tick = Instant::now();
 
     loop {
+        if let Some(server) = ipc_server {
+            server.poll(|req| app.handle_ipc(req));
+        }
+
+        term_osc.sync(app);
         terminal.draw(|f| ui::render(f, app))?;
 
         let timeout = TICK_RATE
@@ -114,15 +127,9 @@ fn run_loop(
             }
         }
 
-        let elapsed = last_tick.elapsed();
-        if elapsed >= TICK_RATE {
-            let missed = (elapsed.as_millis() / TICK_RATE.as_millis()).max(1);
-            let advance = missed.min(u32::MAX as u128) as u32;
-            let fire = missed.min(10);
-            last_tick += TICK_RATE * advance;
-            for _ in 0..fire {
-                app.on_tick();
-            }
+        if last_tick.elapsed() >= TICK_RATE {
+            last_tick = Instant::now();
+            app.on_tick();
         }
 
         if app.should_quit {

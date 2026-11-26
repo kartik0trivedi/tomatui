@@ -155,8 +155,12 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     );
 
     let hints = match app.active_tab {
-        ActiveTab::Timer if app.timer.status == TimerStatus::Idle => {
-            "↑↓ Move   Enter Start   p Focus   t Plan   ? Help   q Quit  "
+        ActiveTab::Timer if app.timer.status() == TimerStatus::Idle => {
+            if app.opening_focus == 2 {
+                "↑↓ Move   Enter Start   p Focus   t Plan   ? Help   q Quit  "
+            } else {
+                "↑↓ Move   Enter Open   Space Start   p Focus   t Plan   q Quit  "
+            }
         }
         ActiveTab::Timer => "Space Pause   s Skip   p Focus   n Note   Esc Stop   q Quit  ",
         ActiveTab::Projects => {

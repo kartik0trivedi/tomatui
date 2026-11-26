@@ -5,6 +5,8 @@ use crate::db::{
     Activity, Database, Project, SessionFilter, SessionRecord, SessionStatus, StatsRange,
     StatsReport,
 };
+use crate::ids::{ActivityId, ProjectId, SessionId};
+use crate::ipc::{IpcRequest, IpcResponse, LiveStatus};
 use crate::timer::{PomodoroPhase, PomodoroTimer, SessionPlan, TimerEvent, TimerStatus};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -33,7 +35,7 @@ pub enum ModalState {
     /// Space, Project & Activity picker (works in Opening View, mid-session, or History Edit)
     ContextPicker {
         /// None = editing active timer context; Some(session_id) = editing historical session
-        session_id: Option<String>,
+        session_id: Option<SessionId>,
         focus: usize, // 0=space, 1=project, 2=activity, 3=status (history only), 4=notes (history only)
         space_input: String,
         project_input: String,
@@ -55,7 +57,8 @@ pub enum ModalState {
     },
     /// Add or edit a project (name + optional space) or activity (name + est) from Projects tab
     ItemEditor {
-        edit_id: Option<String>,
+        edit_project_id: Option<ProjectId>,
+        edit_activity_id: Option<ActivityId>,
         is_activity: bool,
         name_buf: String,
         space_buf: String,
@@ -71,9 +74,9 @@ pub enum ModalState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingDelete {
     Space(String),
-    Project(String),
-    Activity(String),
-    Session(String),
+    Project(ProjectId),
+    Activity(ActivityId),
+    Session(SessionId),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -112,7 +115,7 @@ pub struct App {
     pub active_project: Option<Project>,
     pub active_activity: Option<Activity>,
     pub active_note: String,
-    pub active_session_id: Option<String>,
+    pub active_session_id: Option<SessionId>,
 
     // Opening view row focus (0=Project, 1=Plan, 2=Start)
     pub opening_focus: usize,
@@ -277,7 +280,7 @@ impl App {
             .filtered_projects
             .get(self.selected_project_idx)
             .map(|p| p.id.clone());
-        self.project_activities = match sel_proj_id.as_deref() {
+        self.project_activities = match sel_proj_id.as_ref() {
             Some(pid) => self.db.list_activities(Some(pid), true).unwrap_or_default(),
             None => Vec::new(),
         };
@@ -317,7 +320,148 @@ impl App {
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_message = Some(msg.into());
-        self.status_ticks = 32; // ~8 seconds at 250ms ticks
+        self.status_ticks = 80; // ~8 seconds at 100ms ticks
+    }
+
+    pub fn live_status(&self) -> LiveStatus {
+        let pct = (self.timer.progress_ratio() * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8;
+        LiveStatus {
+            status: self.timer.status().as_str().to_string(),
+            phase: self.timer.phase,
+            current_batch: self.timer.current_batch,
+            total_batches: self.timer.plan.batches,
+            remaining_secs: self.timer.time_remaining_secs(),
+            total_secs: self.timer.total_duration_secs(),
+            progress_pct: pct,
+            space: self.active_project.as_ref().and_then(|p| p.space.clone()),
+            project: self.active_project.as_ref().map(|p| p.name.clone()),
+            activity: self.active_activity.as_ref().map(|a| a.name.clone()),
+            note: self.active_note.clone(),
+            active_session_id: self.active_session_id.clone(),
+        }
+    }
+
+    pub fn handle_ipc(&mut self, req: IpcRequest) -> IpcResponse {
+        match req {
+            IpcRequest::Status => IpcResponse {
+                ok: true,
+                message: None,
+                live: Some(self.live_status()),
+            },
+            IpcRequest::Pause => {
+                self.timer.pause();
+                self.set_status("Paused via CLI");
+                IpcResponse {
+                    ok: true,
+                    message: Some("Timer paused".to_string()),
+                    live: Some(self.live_status()),
+                }
+            }
+            IpcRequest::Resume => {
+                if self.timer.status() == TimerStatus::Idle {
+                    self.start_focus_session();
+                } else {
+                    self.timer.resume();
+                }
+                self.set_status("Resumed via CLI");
+                IpcResponse {
+                    ok: true,
+                    message: Some("Timer running".to_string()),
+                    live: Some(self.live_status()),
+                }
+            }
+            IpcRequest::Toggle => {
+                if self.timer.status() == TimerStatus::Idle {
+                    self.start_focus_session();
+                } else {
+                    self.timer.toggle_pause();
+                }
+                IpcResponse {
+                    ok: true,
+                    message: Some(format!("Timer {}", self.timer.status().as_str())),
+                    live: Some(self.live_status()),
+                }
+            }
+            IpcRequest::Skip => {
+                if self.timer.status() != TimerStatus::Idle {
+                    let (_, spent, batch_done) = self.timer.skip(&self.config);
+                    if let Some(sid) = self.active_session_id.take() {
+                        let _ = self.db.finish_session(&sid, SessionStatus::Skipped, spent);
+                    }
+                    if !batch_done
+                        && self.timer.phase == PomodoroPhase::Work
+                        && self.timer.status() == TimerStatus::Running
+                    {
+                        if let Ok(rec) = self.db.start_session(
+                            PomodoroPhase::Work,
+                            self.timer.plan.work_mins,
+                            self.active_project.as_ref().map(|p| &p.id),
+                            self.active_activity.as_ref().map(|a| &a.id),
+                            &self.active_note,
+                        ) {
+                            self.active_session_id = Some(rec.id);
+                        }
+                    }
+                    self.set_status("Skipped phase via CLI");
+                    self.refresh_data();
+                }
+                IpcResponse {
+                    ok: true,
+                    message: Some("Skipped phase".to_string()),
+                    live: Some(self.live_status()),
+                }
+            }
+            IpcRequest::Stop => {
+                self.stop_active_session();
+                IpcResponse {
+                    ok: true,
+                    message: Some("Stopped session".to_string()),
+                    live: Some(self.live_status()),
+                }
+            }
+            IpcRequest::Switch {
+                space,
+                project,
+                activity,
+            } => {
+                let resolved_proj = project.as_deref().and_then(|p| {
+                    let trimmed = p.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        self.db
+                            .get_or_create_project_in_space(trimmed, space.as_deref(), None)
+                            .ok()
+                    }
+                });
+                let resolved_act = match (&resolved_proj, activity.as_deref()) {
+                    (Some(p), Some(a)) if !a.trim().is_empty() => {
+                        self.db.get_or_create_activity(&p.id, a.trim(), 1).ok()
+                    }
+                    _ => None,
+                };
+                self.active_project = resolved_proj.clone();
+                self.active_activity = resolved_act.clone();
+                if let Some(ref sid) = self.active_session_id {
+                    let _ = self.db.edit_session(
+                        sid.as_str(),
+                        Some(resolved_proj.as_ref().map(|p| &p.id)),
+                        Some(resolved_act.as_ref().map(|a| &a.id)),
+                        None,
+                        None,
+                    );
+                }
+                self.set_status(format!("Switched: {}", self.active_context_label()));
+                self.refresh_data();
+                IpcResponse {
+                    ok: true,
+                    message: Some(format!("Switched to {}", self.active_context_label())),
+                    live: Some(self.live_status()),
+                }
+            }
+        }
     }
 
     pub fn active_context_label(&self) -> String {
@@ -340,8 +484,8 @@ impl App {
             if let Ok(rec) = self.db.start_session(
                 PomodoroPhase::Work,
                 self.timer.plan.work_mins,
-                self.active_project.as_ref().map(|p| p.id.as_str()),
-                self.active_activity.as_ref().map(|a| a.id.as_str()),
+                self.active_project.as_ref().map(|p| &p.id),
+                self.active_activity.as_ref().map(|a| &a.id),
                 &self.active_note,
             ) {
                 self.active_session_id = Some(rec.id);
@@ -373,9 +517,7 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
-        if self.tick_count.is_multiple_of(4) {
-            self.tick_second();
-        }
+        self.tick_timer();
         if self.status_ticks > 0 {
             self.status_ticks -= 1;
             if self.status_ticks == 0 {
@@ -384,7 +526,7 @@ impl App {
         }
     }
 
-    fn tick_second(&mut self) {
+    fn tick_timer(&mut self) {
         if let Some(TimerEvent::PhaseCompleted {
             finished_phase,
             next_phase,
@@ -396,19 +538,16 @@ impl App {
                 let _ = self
                     .db
                     .finish_session(&sid, SessionStatus::Completed, actual_secs);
-            } else {
-                // Record break completion if desired
-                if let Ok(rec) = self.db.start_session(
-                    finished_phase,
-                    (actual_secs / 60).max(1),
-                    self.active_project.as_ref().map(|p| p.id.as_str()),
-                    self.active_activity.as_ref().map(|a| a.id.as_str()),
-                    "",
-                ) {
-                    let _ = self
-                        .db
-                        .finish_session(&rec.id, SessionStatus::Completed, actual_secs);
-                }
+            } else if let Ok(rec) = self.db.start_session(
+                finished_phase,
+                (actual_secs / 60).max(1),
+                self.active_project.as_ref().map(|p| &p.id),
+                self.active_activity.as_ref().map(|a| &a.id),
+                "",
+            ) {
+                let _ = self
+                    .db
+                    .finish_session(&rec.id, SessionStatus::Completed, actual_secs);
             }
 
             self.notify_phase(finished_phase, next_phase, batch_finished);
@@ -426,12 +565,12 @@ impl App {
             }
 
             // If next phase auto-started as Work, open a fresh DB session row
-            if next_phase == PomodoroPhase::Work && self.timer.status == TimerStatus::Running {
+            if next_phase == PomodoroPhase::Work && self.timer.status() == TimerStatus::Running {
                 if let Ok(rec) = self.db.start_session(
                     PomodoroPhase::Work,
                     self.timer.plan.work_mins,
-                    self.active_project.as_ref().map(|p| p.id.as_str()),
-                    self.active_activity.as_ref().map(|a| a.id.as_str()),
+                    self.active_project.as_ref().map(|p| &p.id),
+                    self.active_activity.as_ref().map(|a| &a.id),
                     &self.active_note,
                 ) {
                     self.active_session_id = Some(rec.id);
@@ -487,11 +626,11 @@ impl App {
         };
     }
 
-    pub fn open_context_picker(&mut self, session_id: Option<String>) {
+    pub fn open_context_picker(&mut self, session_id: Option<SessionId>) {
         self.refresh_data();
         let (space_input, proj_input, act_input, status, notes) = if let Some(ref sid) = session_id
         {
-            if let Ok(Some(s)) = self.db.get_session_by_id(sid) {
+            if let Ok(Some(s)) = self.db.get_session_by_id(sid.as_str()) {
                 (
                     s.space.unwrap_or_default(),
                     s.project_name.unwrap_or_default(),
@@ -569,7 +708,7 @@ impl App {
             self.pending_delete = None;
             match self.active_tab {
                 ActiveTab::Timer => {
-                    if self.timer.status == TimerStatus::Idle {
+                    if self.timer.status() == TimerStatus::Idle {
                         if hit(self.click_targets.opening_project_row) {
                             self.opening_focus = 0;
                             self.open_context_picker(None);
@@ -681,7 +820,7 @@ impl App {
         // Global navigation keys (never conflict with sub-view filters!)
         match key.code {
             KeyCode::Char('q') => {
-                if self.timer.status != TimerStatus::Idle {
+                if self.timer.status() != TimerStatus::Idle {
                     self.stop_active_session();
                 }
                 self.should_quit = true;
@@ -751,7 +890,7 @@ impl App {
     }
 
     fn handle_timer_key(&mut self, key: KeyEvent) {
-        if self.timer.status == TimerStatus::Idle {
+        if self.timer.status() == TimerStatus::Idle {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.opening_focus = self.opening_focus.saturating_sub(1);
@@ -779,15 +918,15 @@ impl App {
                 KeyCode::Char(' ') => {
                     self.timer.toggle_pause();
                     // If resuming into a Work phase that had no DB row yet
-                    if self.timer.status == TimerStatus::Running
+                    if self.timer.status() == TimerStatus::Running
                         && self.timer.phase == PomodoroPhase::Work
                         && self.active_session_id.is_none()
                     {
                         if let Ok(rec) = self.db.start_session(
                             PomodoroPhase::Work,
                             self.timer.plan.work_mins,
-                            self.active_project.as_ref().map(|p| p.id.as_str()),
-                            self.active_activity.as_ref().map(|a| a.id.as_str()),
+                            self.active_project.as_ref().map(|p| &p.id),
+                            self.active_activity.as_ref().map(|a| &a.id),
                             &self.active_note,
                         ) {
                             self.active_session_id = Some(rec.id);
@@ -801,13 +940,13 @@ impl App {
                     }
                     if !batch_done
                         && self.timer.phase == PomodoroPhase::Work
-                        && self.timer.status == TimerStatus::Running
+                        && self.timer.status() == TimerStatus::Running
                     {
                         if let Ok(rec) = self.db.start_session(
                             PomodoroPhase::Work,
                             self.timer.plan.work_mins,
-                            self.active_project.as_ref().map(|p| p.id.as_str()),
-                            self.active_activity.as_ref().map(|a| a.id.as_str()),
+                            self.active_project.as_ref().map(|p| &p.id),
+                            self.active_activity.as_ref().map(|a| &a.id),
                             &self.active_note,
                         ) {
                             self.active_session_id = Some(rec.id);
@@ -901,7 +1040,8 @@ impl App {
                         .unwrap_or_default()
                         .to_string();
                     self.modal = ModalState::ItemEditor {
-                        edit_id: None,
+                        edit_project_id: None,
+                        edit_activity_id: None,
                         is_activity: false,
                         name_buf: String::new(),
                         space_buf: default_space,
@@ -912,7 +1052,8 @@ impl App {
                 _ => {
                     if !self.filtered_projects.is_empty() {
                         self.modal = ModalState::ItemEditor {
-                            edit_id: None,
+                            edit_project_id: None,
+                            edit_activity_id: None,
                             is_activity: true,
                             name_buf: String::new(),
                             space_buf: String::new(),
@@ -934,7 +1075,8 @@ impl App {
                 1 => {
                     if let Some(proj) = self.filtered_projects.get(self.selected_project_idx) {
                         self.modal = ModalState::ItemEditor {
-                            edit_id: Some(proj.id.clone()),
+                            edit_project_id: Some(proj.id.clone()),
+                            edit_activity_id: None,
                             is_activity: false,
                             name_buf: proj.name.clone(),
                             space_buf: proj.space.clone().unwrap_or_default(),
@@ -946,7 +1088,8 @@ impl App {
                 _ => {
                     if let Some(act) = self.project_activities.get(self.selected_activity_idx) {
                         self.modal = ModalState::ItemEditor {
-                            edit_id: Some(act.id.clone()),
+                            edit_project_id: None,
+                            edit_activity_id: Some(act.id.clone()),
                             is_activity: true,
                             name_buf: act.name.clone(),
                             space_buf: String::new(),
@@ -959,7 +1102,7 @@ impl App {
             KeyCode::Char(' ') if self.projects_pane_focus == 2 => {
                 if let Some(act) = self.project_activities.get(self.selected_activity_idx) {
                     let id = act.id.clone();
-                    let _ = self.db.toggle_activity_completed(&id);
+                    let _ = self.db.toggle_activity_completed(id.as_str());
                     self.refresh_data();
                 }
             }
@@ -980,6 +1123,7 @@ impl App {
                         None
                     };
                     self.active_tab = ActiveTab::Timer;
+                    self.opening_focus = 2;
                     self.set_status(format!("Selected: {}", self.active_context_label()));
                 }
             }
@@ -1009,7 +1153,7 @@ impl App {
                         let target = PendingDelete::Project(id.clone());
                         if self.pending_delete.as_ref() == Some(&target) {
                             self.pending_delete = None;
-                            let _ = self.db.set_project_archived(&id, true);
+                            let _ = self.db.set_project_archived(id.as_str(), true);
                             self.set_status(format!("Archived project: {}", name));
                             self.refresh_data();
                         } else {
@@ -1028,7 +1172,7 @@ impl App {
                         let target = PendingDelete::Activity(id.clone());
                         if self.pending_delete.as_ref() == Some(&target) {
                             self.pending_delete = None;
-                            let _ = self.db.delete_activity(&id);
+                            let _ = self.db.delete_activity(id.as_str());
                             self.set_status(format!("Deleted activity: {}", name));
                             self.refresh_data();
                         } else {
@@ -1092,7 +1236,7 @@ impl App {
                     let target = PendingDelete::Session(sid.clone());
                     if self.pending_delete.as_ref() == Some(&target) {
                         self.pending_delete = None;
-                        let _ = self.db.delete_session(&sid);
+                        let _ = self.db.delete_session(sid.as_str());
                         self.set_status(format!("Deleted session {}", short));
                         self.refresh_data();
                     } else {
@@ -1183,7 +1327,7 @@ impl App {
             0 => {
                 self.config.work_duration_mins =
                     (self.config.work_duration_mins as i32 + delta).clamp(1, 120) as u32;
-                if self.timer.status == TimerStatus::Idle {
+                if self.timer.status() == TimerStatus::Idle {
                     let plan = SessionPlan::new(
                         self.config.work_duration_mins,
                         self.timer.plan.break_mins,
@@ -1252,16 +1396,19 @@ impl App {
                 KeyCode::Char('a') => {
                     // Quick preset 1: 25m x 1
                     self.timer.set_plan(SessionPlan::new(25, 5, 1));
+                    self.opening_focus = 2;
                     self.set_status("Plan: 25m × 1");
                 }
                 KeyCode::Char('b') => {
                     // Quick preset 2: 25m x 2
                     self.timer.set_plan(SessionPlan::new(25, 5, 2));
+                    self.opening_focus = 2;
                     self.set_status("Plan: 25m × 2 (5m break)");
                 }
                 KeyCode::Char('c') => {
                     // Quick preset 3: 50m x 2
                     self.timer.set_plan(SessionPlan::new(50, 10, 2));
+                    self.opening_focus = 2;
                     self.set_status("Plan: 50m × 2 (10m break)");
                 }
                 KeyCode::Backspace => {
@@ -1292,6 +1439,7 @@ impl App {
                     let n = batches_buf.parse::<u32>().unwrap_or(1);
                     let plan = SessionPlan::new(w, b, n);
                     self.timer.set_plan(plan);
+                    self.opening_focus = 2;
                     self.set_status(format!("Plan set: {}", plan.label()));
                 }
                 _ => self.modal = modal,
@@ -1310,7 +1458,9 @@ impl App {
                     let note = buf.trim().to_string();
                     self.active_note = note.clone();
                     if let Some(ref sid) = self.active_session_id {
-                        let _ = self.db.edit_session(sid, None, None, None, Some(&note));
+                        let _ = self
+                            .db
+                            .edit_session(sid.as_str(), None, None, None, Some(&note));
                         self.refresh_data();
                     }
                     self.set_status("Note updated");
@@ -1408,7 +1558,8 @@ impl App {
                 _ => self.modal = modal,
             },
             ModalState::ItemEditor {
-                edit_id,
+                edit_project_id,
+                edit_activity_id,
                 is_activity,
                 name_buf,
                 space_buf,
@@ -1487,7 +1638,7 @@ impl App {
                     if !name.is_empty() {
                         if *is_activity {
                             let est = est_buf.parse::<u32>().unwrap_or(1).max(1);
-                            if let Some(ref aid) = edit_id {
+                            if let Some(ref aid) = edit_activity_id {
                                 match self.db.update_activity(aid, &name, est) {
                                     Ok(Some(updated)) => {
                                         if let Some(ref mut aa) = self.active_activity {
@@ -1514,7 +1665,7 @@ impl App {
                         } else {
                             let sp = space_buf.trim();
                             let sp_opt = if sp.is_empty() { None } else { Some(sp) };
-                            if let Some(ref pid) = edit_id {
+                            if let Some(ref pid) = edit_project_id {
                                 match self.db.update_project(pid, &name, sp_opt) {
                                     Ok(Some(updated)) => {
                                         if let Some(ref mut ap) = self.active_project {
@@ -1738,7 +1889,7 @@ impl App {
                                 .ok();
                             if let Some(mut p) = proj {
                                 if sp_opt.is_none() && p.space.is_some() {
-                                    let _ = self.db.set_project_space(&p.id, None);
+                                    let _ = self.db.set_project_space(p.id.as_str(), None);
                                     p.space = None;
                                 }
                                 Some(p)
@@ -1755,9 +1906,9 @@ impl App {
 
                         if let Some(sid) = session_id.clone() {
                             let _ = self.db.edit_session(
-                                &sid,
-                                Some(resolved_proj.as_ref().map(|p| p.id.as_str())),
-                                Some(resolved_act.as_ref().map(|a| a.id.as_str())),
+                                sid.as_str(),
+                                Some(resolved_proj.as_ref().map(|p| &p.id)),
+                                Some(resolved_act.as_ref().map(|a| &a.id)),
                                 Some(*status),
                                 Some(notes_input.trim()),
                             );
@@ -1765,11 +1916,12 @@ impl App {
                         } else {
                             self.active_project = resolved_proj.clone();
                             self.active_activity = resolved_act.clone();
+                            self.opening_focus = 2;
                             if let Some(ref sid) = self.active_session_id {
                                 let _ = self.db.edit_session(
-                                    sid,
-                                    Some(resolved_proj.as_ref().map(|p| p.id.as_str())),
-                                    Some(resolved_act.as_ref().map(|a| a.id.as_str())),
+                                    sid.as_str(),
+                                    Some(resolved_proj.as_ref().map(|p| &p.id)),
+                                    Some(resolved_act.as_ref().map(|a| &a.id)),
                                     None,
                                     None,
                                 );

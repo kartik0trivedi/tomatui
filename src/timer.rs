@@ -1,5 +1,6 @@
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,11 +36,37 @@ impl PomodoroPhase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TimerStatus {
     Idle,
     Running,
     Paused,
+}
+
+impl TimerStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+/// Data-carrying timer state machine: illegal states (like a running timer without a
+/// monotonic deadline, or a paused timer without remaining duration) are unrepresentable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TimerState {
+    Idle,
+    Running {
+        deadline: Instant,
+        total: Duration,
+    },
+    Paused {
+        remaining: Duration,
+        total: Duration,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,12 +110,9 @@ pub enum TimerEvent {
 #[derive(Debug, Clone)]
 pub struct PomodoroTimer {
     pub phase: PomodoroPhase,
-    pub status: TimerStatus,
+    pub state: TimerState,
     pub plan: SessionPlan,
     pub current_batch: u32,
-    pub time_remaining_secs: u32,
-    pub total_duration_secs: u32,
-    pub elapsed_secs: u32,
 }
 
 impl PomodoroTimer {
@@ -98,110 +122,197 @@ impl PomodoroTimer {
     }
 
     pub fn with_plan(plan: SessionPlan) -> Self {
-        let total = plan.work_mins.saturating_mul(60);
         Self {
             phase: PomodoroPhase::Work,
-            status: TimerStatus::Idle,
+            state: TimerState::Idle,
             plan,
             current_batch: 1,
-            time_remaining_secs: total,
-            total_duration_secs: total,
-            elapsed_secs: 0,
         }
+    }
+
+    pub fn status(&self) -> TimerStatus {
+        match self.state {
+            TimerState::Idle => TimerStatus::Idle,
+            TimerState::Running { .. } => TimerStatus::Running,
+            TimerState::Paused { .. } => TimerStatus::Paused,
+        }
+    }
+
+    pub fn total_duration(&self) -> Duration {
+        match self.state {
+            TimerState::Idle => Duration::from_secs(u64::from(self.plan.work_mins) * 60),
+            TimerState::Running { total, .. } | TimerState::Paused { total, .. } => total,
+        }
+    }
+
+    pub fn total_duration_secs(&self) -> u32 {
+        self.total_duration().as_secs() as u32
+    }
+
+    pub fn time_remaining_at(&self, now: Instant) -> Duration {
+        match self.state {
+            TimerState::Idle => self.total_duration(),
+            TimerState::Running { deadline, .. } => deadline.saturating_duration_since(now),
+            TimerState::Paused { remaining, .. } => remaining,
+        }
+    }
+
+    pub fn time_remaining(&self) -> Duration {
+        self.time_remaining_at(Instant::now())
+    }
+
+    pub fn time_remaining_secs(&self) -> u32 {
+        let rem = self.time_remaining();
+        let secs = rem.as_secs();
+        let ceil = if rem.subsec_nanos() > 0 {
+            secs.saturating_add(1)
+        } else {
+            secs
+        };
+        ceil.min(u64::from(self.total_duration_secs())) as u32
+    }
+
+    pub fn elapsed_at(&self, now: Instant) -> Duration {
+        let total = self.total_duration();
+        let rem = self.time_remaining_at(now);
+        total.saturating_sub(rem)
+    }
+
+    pub fn elapsed_secs(&self) -> u32 {
+        self.elapsed_at(Instant::now()).as_secs() as u32
     }
 
     pub fn set_plan(&mut self, plan: SessionPlan) {
         self.plan = plan;
-        if self.status == TimerStatus::Idle {
+        if matches!(self.state, TimerState::Idle) {
             self.phase = PomodoroPhase::Work;
             self.current_batch = 1;
-            let total = plan.work_mins.saturating_mul(60);
-            self.total_duration_secs = total;
-            self.time_remaining_secs = total;
-            self.elapsed_secs = 0;
         }
     }
 
     pub fn start(&mut self) {
-        if self.status == TimerStatus::Idle {
-            self.phase = PomodoroPhase::Work;
-            self.current_batch = 1;
-            let total = self.plan.work_mins.saturating_mul(60);
-            self.total_duration_secs = total;
-            self.time_remaining_secs = total;
-            self.elapsed_secs = 0;
+        self.start_at(Instant::now());
+    }
+
+    pub fn start_at(&mut self, now: Instant) {
+        match self.state {
+            TimerState::Idle => {
+                self.phase = PomodoroPhase::Work;
+                self.current_batch = 1;
+                let total = Duration::from_secs(u64::from(self.plan.work_mins) * 60);
+                self.state = TimerState::Running {
+                    deadline: now + total,
+                    total,
+                };
+            }
+            TimerState::Paused { remaining, total } => {
+                self.state = TimerState::Running {
+                    deadline: now + remaining,
+                    total,
+                };
+            }
+            TimerState::Running { .. } => {}
         }
-        self.status = TimerStatus::Running;
+    }
+
+    pub fn pause(&mut self) {
+        self.pause_at(Instant::now());
+    }
+
+    pub fn pause_at(&mut self, now: Instant) {
+        if let TimerState::Running { deadline, total } = self.state {
+            let remaining = deadline.saturating_duration_since(now);
+            self.state = TimerState::Paused { remaining, total };
+        }
+    }
+
+    pub fn resume(&mut self) {
+        self.resume_at(Instant::now());
+    }
+
+    pub fn resume_at(&mut self, now: Instant) {
+        if let TimerState::Paused { remaining, total } = self.state {
+            self.state = TimerState::Running {
+                deadline: now + remaining,
+                total,
+            };
+        }
     }
 
     pub fn toggle_pause(&mut self) {
-        match self.status {
-            TimerStatus::Running => self.status = TimerStatus::Paused,
-            TimerStatus::Paused => self.status = TimerStatus::Running,
-            TimerStatus::Idle => self.start(),
+        self.toggle_pause_at(Instant::now());
+    }
+
+    pub fn toggle_pause_at(&mut self, now: Instant) {
+        match self.state {
+            TimerState::Running { .. } => self.pause_at(now),
+            TimerState::Paused { .. } => self.resume_at(now),
+            TimerState::Idle => self.start_at(now),
         }
     }
 
     pub fn stop_to_idle(&mut self) -> u32 {
-        let spent = self.elapsed_secs;
-        self.status = TimerStatus::Idle;
+        let spent = self.elapsed_secs();
+        self.state = TimerState::Idle;
         self.phase = PomodoroPhase::Work;
         self.current_batch = 1;
-        let total = self.plan.work_mins.saturating_mul(60);
-        self.total_duration_secs = total;
-        self.time_remaining_secs = total;
-        self.elapsed_secs = 0;
         spent
     }
 
-    pub fn progress_ratio(&self) -> f64 {
-        if self.total_duration_secs == 0 {
+    /// Smooth fractional progress in `[0.0, 1.0]` driven by monotonic `Instant`
+    /// so the 8× sub-cell progress bar glides fluidly between seconds.
+    pub fn progress_ratio_at(&self, now: Instant) -> f64 {
+        let total = self.total_duration().as_secs_f64();
+        if total <= 0.0 {
             return 0.0;
         }
-        (self.elapsed_secs as f64 / self.total_duration_secs as f64).clamp(0.0, 1.0)
+        (self.elapsed_at(now).as_secs_f64() / total).clamp(0.0, 1.0)
+    }
+
+    pub fn progress_ratio(&self) -> f64 {
+        self.progress_ratio_at(Instant::now())
     }
 
     pub fn formatted_time(&self) -> (u32, u32) {
-        (self.time_remaining_secs / 60, self.time_remaining_secs % 60)
+        let rem = self.time_remaining_secs();
+        (rem / 60, rem % 60)
     }
 
     pub fn tick(&mut self, config: &Config) -> Option<TimerEvent> {
-        if self.status != TimerStatus::Running {
+        self.tick_at(Instant::now(), config)
+    }
+
+    pub fn tick_at(&mut self, now: Instant, config: &Config) -> Option<TimerEvent> {
+        let TimerState::Running { deadline, total } = self.state else {
+            return None;
+        };
+
+        if now < deadline {
             return None;
         }
 
-        if self.time_remaining_secs > 0 {
-            self.time_remaining_secs -= 1;
-            self.elapsed_secs = self.elapsed_secs.saturating_add(1);
-        }
-
-        if self.time_remaining_secs == 0 {
-            let finished_phase = self.phase;
-            let actual_secs = self.elapsed_secs;
-            let (next_phase, batch_finished) = self.advance_after_completion(config);
-            Some(TimerEvent::PhaseCompleted {
-                finished_phase,
-                next_phase,
-                actual_secs,
-                batch_finished,
-            })
-        } else {
-            None
-        }
+        let finished_phase = self.phase;
+        let actual_secs = total.as_secs() as u32;
+        let (next_phase, batch_finished) = self.advance_after_completion_at(now, config);
+        Some(TimerEvent::PhaseCompleted {
+            finished_phase,
+            next_phase,
+            actual_secs,
+            batch_finished,
+        })
     }
 
-    fn advance_after_completion(&mut self, config: &Config) -> (PomodoroPhase, bool) {
+    fn advance_after_completion_at(
+        &mut self,
+        now: Instant,
+        config: &Config,
+    ) -> (PomodoroPhase, bool) {
         match self.phase {
             PomodoroPhase::Work => {
                 if self.current_batch >= self.plan.batches {
-                    // Entire planned batch is complete! Return to Idle ready for next run.
-                    self.status = TimerStatus::Idle;
+                    self.state = TimerState::Idle;
                     self.phase = PomodoroPhase::Work;
                     self.current_batch = 1;
-                    let total = self.plan.work_mins.saturating_mul(60);
-                    self.total_duration_secs = total;
-                    self.time_remaining_secs = total;
-                    self.elapsed_secs = 0;
                     (PomodoroPhase::Work, true)
                 } else {
                     let next = if self
@@ -217,14 +328,18 @@ impl PomodoroTimer {
                         PomodoroPhase::LongBreak => config.long_break_mins,
                         _ => self.plan.break_mins,
                     };
+                    let total = Duration::from_secs(u64::from(break_mins) * 60);
                     self.phase = next;
-                    self.total_duration_secs = break_mins.saturating_mul(60);
-                    self.time_remaining_secs = self.total_duration_secs;
-                    self.elapsed_secs = 0;
-                    self.status = if config.auto_start_breaks {
-                        TimerStatus::Running
+                    self.state = if config.auto_start_breaks {
+                        TimerState::Running {
+                            deadline: now + total,
+                            total,
+                        }
                     } else {
-                        TimerStatus::Paused
+                        TimerState::Paused {
+                            remaining: total,
+                            total,
+                        }
                     };
                     (next, false)
                 }
@@ -232,13 +347,17 @@ impl PomodoroTimer {
             PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak => {
                 self.current_batch = (self.current_batch + 1).min(self.plan.batches);
                 self.phase = PomodoroPhase::Work;
-                self.total_duration_secs = self.plan.work_mins.saturating_mul(60);
-                self.time_remaining_secs = self.total_duration_secs;
-                self.elapsed_secs = 0;
-                self.status = if config.auto_start_work || self.plan.batches > 1 {
-                    TimerStatus::Running
+                let total = Duration::from_secs(u64::from(self.plan.work_mins) * 60);
+                self.state = if config.auto_start_work || self.plan.batches > 1 {
+                    TimerState::Running {
+                        deadline: now + total,
+                        total,
+                    }
                 } else {
-                    TimerStatus::Paused
+                    TimerState::Paused {
+                        remaining: total,
+                        total,
+                    }
                 };
                 (PomodoroPhase::Work, false)
             }
@@ -246,9 +365,10 @@ impl PomodoroTimer {
     }
 
     pub fn skip(&mut self, config: &Config) -> (PomodoroPhase, u32, bool) {
+        let now = Instant::now();
         let skipped_phase = self.phase;
-        let spent = self.elapsed_secs;
-        let (_, batch_finished) = self.advance_after_completion(config);
+        let spent = self.elapsed_at(now).as_secs() as u32;
+        let (_, batch_finished) = self.advance_after_completion_at(now, config);
         (skipped_phase, spent, batch_finished)
     }
 }
@@ -265,14 +385,17 @@ mod tests {
             ..Default::default()
         };
         let mut timer = PomodoroTimer::with_plan(SessionPlan::new(25, 5, 2));
-        timer.start();
-        assert_eq!(timer.status, TimerStatus::Running);
+        let t0 = Instant::now();
+        timer.start_at(t0);
+        assert_eq!(timer.status(), TimerStatus::Running);
         assert_eq!(timer.current_batch, 1);
 
-        // Fast-forward to last second of Work #1
-        timer.time_remaining_secs = 1;
-        timer.elapsed_secs = 1499;
-        let ev = timer.tick(&cfg).unwrap();
+        // Mid-session: no completion yet
+        assert!(timer.tick_at(t0 + Duration::from_secs(600), &cfg).is_none());
+
+        // Complete Work #1 at t0 + 1500s
+        let t1 = t0 + Duration::from_secs(1500);
+        let ev = timer.tick_at(t1, &cfg).unwrap();
         assert_eq!(
             ev,
             TimerEvent::PhaseCompleted {
@@ -283,12 +406,11 @@ mod tests {
             }
         );
         assert_eq!(timer.phase, PomodoroPhase::ShortBreak);
-        assert_eq!(timer.time_remaining_secs, 300);
+        assert_eq!(timer.time_remaining_at(t1), Duration::from_secs(300));
 
-        // Finish Break
-        timer.time_remaining_secs = 1;
-        timer.elapsed_secs = 299;
-        let ev2 = timer.tick(&cfg).unwrap();
+        // Finish Break at t1 + 300s
+        let t2 = t1 + Duration::from_secs(300);
+        let ev2 = timer.tick_at(t2, &cfg).unwrap();
         assert_eq!(
             ev2,
             TimerEvent::PhaseCompleted {
@@ -302,9 +424,8 @@ mod tests {
         assert_eq!(timer.current_batch, 2);
 
         // Finish Work #2 -> Batch finished -> Idle
-        timer.time_remaining_secs = 1;
-        timer.elapsed_secs = 1499;
-        let ev3 = timer.tick(&cfg).unwrap();
+        let t3 = t2 + Duration::from_secs(1500);
+        let ev3 = timer.tick_at(t3, &cfg).unwrap();
         assert_eq!(
             ev3,
             TimerEvent::PhaseCompleted {
@@ -314,6 +435,33 @@ mod tests {
                 batch_finished: true,
             }
         );
-        assert_eq!(timer.status, TimerStatus::Idle);
+        assert_eq!(timer.status(), TimerStatus::Idle);
+    }
+
+    #[test]
+    fn test_monotonic_fractional_progress_and_pause_resume() {
+        let mut timer = PomodoroTimer::with_plan(SessionPlan::new(1, 5, 1));
+        let t0 = Instant::now();
+        timer.start_at(t0);
+
+        // At 15.5 seconds of a 60s session, fractional progress is > 0.25 and < 0.26
+        let t_mid = t0 + Duration::from_millis(15_500);
+        let ratio = timer.progress_ratio_at(t_mid);
+        assert!(ratio > 0.258 && ratio < 0.259, "ratio was {}", ratio);
+
+        // Pause freezes exact remaining duration regardless of wall time passing
+        timer.pause_at(t_mid);
+        assert_eq!(timer.status(), TimerStatus::Paused);
+        let rem_when_paused = timer.time_remaining_at(t_mid + Duration::from_secs(999));
+        assert_eq!(rem_when_paused, Duration::from_millis(44_500));
+
+        // Resume preserves exact remaining time
+        let t_resume = t_mid + Duration::from_secs(120);
+        timer.resume_at(t_resume);
+        assert_eq!(timer.status(), TimerStatus::Running);
+        assert_eq!(
+            timer.time_remaining_at(t_resume + Duration::from_millis(4_500)),
+            Duration::from_secs(40)
+        );
     }
 }

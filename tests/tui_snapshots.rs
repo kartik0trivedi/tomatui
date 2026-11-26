@@ -1,0 +1,176 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{backend::TestBackend, Terminal};
+use tomatui::{
+    app::{ActiveTab, App, ModalState},
+    cli::LaunchOptions,
+    db::Database,
+    ipc::IpcRequest,
+    term_osc::TermOsc,
+    ui,
+};
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn buffer_to_lines(terminal: &Terminal<TestBackend>) -> Vec<String> {
+    let buf = terminal.backend().buffer();
+    let area = buf.area;
+    let mut lines = Vec::with_capacity(area.height as usize);
+    for y in 0..area.height {
+        let mut row = String::with_capacity(area.width as usize);
+        for x in 0..area.width {
+            row.push_str(buf[(x, y)].symbol());
+        }
+        lines.push(row);
+    }
+    lines
+}
+
+fn build_seeded_app() -> App {
+    tomatui::audio::set_audio_muted(true);
+    let db = Database::open_in_memory().unwrap();
+    let p_work = db
+        .get_or_create_project_in_space("backend-api", Some("Work"), None)
+        .unwrap();
+    let a_schema = db
+        .get_or_create_activity(&p_work.id, "API schema", 4)
+        .unwrap();
+    let _p_school = db
+        .get_or_create_project_in_space("thesis", Some("School"), None)
+        .unwrap();
+    let sess = db
+        .start_session(
+            tomatui::timer::PomodoroPhase::Work,
+            25,
+            Some(&p_work.id),
+            Some(&a_schema.id),
+            "Initial endpoints",
+        )
+        .unwrap();
+    db.finish_session(&sess.id, tomatui::db::SessionStatus::Completed, 1500)
+        .unwrap();
+
+    App::new(
+        db,
+        LaunchOptions {
+            space: Some("Work".to_string()),
+            project: Some("backend-api".to_string()),
+            activity: Some("API schema".to_string()),
+            work_mins: Some(25),
+            break_mins: Some(5),
+            batches: Some(2),
+            autostart: false,
+            exit_on_done: false,
+        },
+    )
+}
+
+#[test]
+fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
+    for (width, height) in [(80u16, 24u16), (120u16, 36u16)] {
+        let mut app = build_seeded_app();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+
+        // 1. Timer Idle
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        let frame = buffer_to_lines(&terminal).join("\n");
+        assert!(
+            frame.contains("tomatui"),
+            "header missing at {width}x{height}"
+        );
+        assert!(
+            frame.contains("Work · backend-api"),
+            "context missing at {width}x{height}"
+        );
+        assert!(
+            frame.contains("Enter · Start Focus"),
+            "CTA missing at {width}x{height}"
+        );
+
+        // 2. ContextPicker ('p') — verify Space hint is NOT truncated and saving returns focus to Start
+        app.opening_focus = 0;
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        let unfocused = buffer_to_lines(&terminal).join("\n");
+        assert!(
+            unfocused.contains("Space · Start Focus"),
+            "CTA should say Space when Focus row is selected at {width}x{height}"
+        );
+        app.on_key(key(KeyCode::Char('p')));
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        let picker = buffer_to_lines(&terminal).join("\n");
+        assert!(
+            picker.contains("cycle existing or type new (optional)"),
+            "Space hint clipped at {width}x{height}:\n{picker}"
+        );
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.opening_focus, 2);
+
+        // 3. Help modal ('?') — verify longest shortcut lines are NOT truncated
+        app.on_key(key(KeyCode::Char('?')));
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        let help = buffer_to_lines(&terminal).join("\n");
+        assert!(
+            help.contains("Assign or change Space / Project / Activity"),
+            "Help 'p' line clipped at {width}x{height}:\n{help}"
+        );
+        assert!(
+            help.contains("Set Plan (presets or focus, break, batches)"),
+            "Help 't' line clipped at {width}x{height}:\n{help}"
+        );
+        app.on_key(key(KeyCode::Esc));
+
+        // 4. PlanEditor ('t') — verify all 3 inputs render cleanly
+        app.on_key(key(KeyCode::Char('t')));
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        let plan = buffer_to_lines(&terminal).join("\n");
+        assert!(plan.contains("Focus(m):"));
+        assert!(plan.contains("Break(5):"));
+        assert!(plan.contains("Batches(1):"));
+        app.on_key(key(KeyCode::Esc));
+
+        // 5. Projects, History, Stats, Settings tabs
+        for (tab_key, expected_tab, expected_text) in [
+            ('2', ActiveTab::Projects, "Spaces (2)"),
+            ('3', ActiveTab::History, "Space"),
+            ('4', ActiveTab::Stats, "Last 7 Days"),
+            (',', ActiveTab::Settings, "Data Location (SQLite)"),
+        ] {
+            app.on_key(key(KeyCode::Char(tab_key)));
+            assert_eq!(app.active_tab, expected_tab);
+            terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+            let view = buffer_to_lines(&terminal).join("\n");
+            assert!(
+                view.contains(expected_text),
+                "Expected '{expected_text}' on {expected_tab:?} at {width}x{height}"
+            );
+        }
+
+        // 6. Active Timer + OSC state + Live IPC steer
+        app.on_key(key(KeyCode::Char('1')));
+        let resp = app.handle_ipc(IpcRequest::Resume);
+        assert!(resp.ok);
+        assert_eq!(resp.live.as_ref().unwrap().status, "running");
+
+        let (title, (osc_state, _pct)) = TermOsc::compute_state(&app);
+        assert_eq!(osc_state, 1);
+        assert!(title.contains("Work · backend-api"));
+
+        let resp_pause = app.handle_ipc(IpcRequest::Pause);
+        assert_eq!(resp_pause.live.as_ref().unwrap().status, "paused");
+        let (paused_title, (paused_osc, _)) = TermOsc::compute_state(&app);
+        assert_eq!(paused_osc, 4);
+        assert!(paused_title.starts_with('⏸'));
+
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        let active = buffer_to_lines(&terminal).join("\n");
+        assert!(active.contains("Paused"));
+
+        let resp_stop = app.handle_ipc(IpcRequest::Stop);
+        assert_eq!(resp_stop.live.as_ref().unwrap().status, "idle");
+        let (idle_title, (idle_osc, _)) = TermOsc::compute_state(&app);
+        assert_eq!(idle_title, "tomatui");
+        assert_eq!(idle_osc, 0);
+        assert!(matches!(app.modal, ModalState::None));
+    }
+}

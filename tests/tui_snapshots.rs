@@ -88,7 +88,7 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
             "CTA missing at {width}x{height}"
         );
 
-        // 2. ContextPicker ('p') — verify Space hint is NOT truncated and saving returns focus to Start
+        // 2. ContextPicker ('p') — verify live combobox dropdown renders and saving returns focus to Start
         app.opening_focus = 0;
         terminal.draw(|f| ui::render(f, &mut app)).unwrap();
         let unfocused = buffer_to_lines(&terminal).join("\n");
@@ -100,8 +100,8 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
         terminal.draw(|f| ui::render(f, &mut app)).unwrap();
         let picker = buffer_to_lines(&terminal).join("\n");
         assert!(
-            picker.contains("cycle existing or type new (optional)"),
-            "Space hint clipped at {width}x{height}:\n{picker}"
+            picker.contains("Tab Next/Pick"),
+            "Picker footer clipped at {width}x{height}:\n{picker}"
         );
         app.on_key(key(KeyCode::Enter));
         assert_eq!(app.opening_focus, 2);
@@ -173,4 +173,82 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
         assert_eq!(idle_osc, 0);
         assert!(matches!(app.modal, ModalState::None));
     }
+}
+
+#[test]
+fn test_combobox_type_to_filter_and_arrow_select_in_context_picker_and_item_editor() {
+    tomatui::audio::set_audio_muted(true);
+    let db = Database::open_in_memory().unwrap();
+    let career = db
+        .get_or_create_project_in_space("Career", Some("Personal"), None)
+        .unwrap();
+    db.get_or_create_activity(&career.id, "UMass Dartmouth Application", 2)
+        .unwrap();
+    db.get_or_create_activity(&career.id, "CSU East Bay CV", 1)
+        .unwrap();
+    db.get_or_create_activity(&career.id, "Dartmouth Follow-up Email", 1)
+        .unwrap();
+    db.add_space("School").unwrap();
+    db.add_space("Work").unwrap();
+
+    let mut app = App::new(
+        db,
+        LaunchOptions {
+            space: Some("Personal".to_string()),
+            project: Some("Career".to_string()),
+            activity: None,
+            work_mins: Some(25),
+            break_mins: Some(5),
+            batches: Some(1),
+            autostart: false,
+            exit_on_done: false,
+        },
+    );
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+
+    // Open ContextPicker ('p'), Tab twice to Activity field, type "dartmouth"
+    app.on_key(key(KeyCode::Char('p')));
+    app.on_key(key(KeyCode::Tab)); // Project
+    app.on_key(key(KeyCode::Tab)); // Activity
+    for ch in "dartmouth".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let frame = buffer_to_lines(&terminal).join("\n");
+    assert!(frame.contains("Dartmouth Follow-up Email"));
+    assert!(frame.contains("UMass Dartmouth Application"));
+    assert!(!frame.contains("CSU East Bay CV"));
+
+    // Arrow down twice to highlight "UMass Dartmouth Application" (prefix match comes first, substring second)
+    app.on_key(key(KeyCode::Down));
+    app.on_key(key(KeyCode::Down));
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(
+        app.active_activity.as_ref().map(|a| a.name.as_str()),
+        Some("UMass Dartmouth Application")
+    );
+
+    // Also verify ItemEditor Space combobox filtering in Projects tab
+    app.on_key(key(KeyCode::Char('2')));
+    app.on_key(key(KeyCode::Right)); // Projects pane
+    app.on_key(key(KeyCode::Char('a'))); // Add Project
+    for ch in "new-course".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    app.on_key(key(KeyCode::Tab)); // Space field
+    for ch in "choo".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let item_frame = buffer_to_lines(&terminal).join("\n");
+    assert!(item_frame.contains("School"));
+    assert_eq!(app.space_suggestions("choo"), vec!["School"]);
+    app.on_key(key(KeyCode::Down));
+    app.on_key(key(KeyCode::Enter));
+    let created = app
+        .db
+        .find_project_by_name_or_id("new-course")
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.space.as_deref(), Some("School"));
 }

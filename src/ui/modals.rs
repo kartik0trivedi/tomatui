@@ -168,6 +168,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             space_buf,
             est_buf,
             focus,
+            space_suggestion_idx,
         } => {
             let is_editing = edit_project_id.is_some() || edit_activity_id.is_some();
             let title = match (*is_activity, is_editing) {
@@ -176,13 +177,19 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 (false, true) => " Edit Project ",
                 (false, false) => " Add Project ",
             };
-            let popup = centered_rect(56, 10, area);
+            let space_matches = if !*is_activity && *focus == 1 {
+                app.space_suggestions(space_buf)
+            } else {
+                Vec::new()
+            };
+            let extra_h = dropdown_row_count(space_matches.len()) as u16;
+            let popup = centered_rect(60, 10 + extra_h, area);
             f.render_widget(Clear, popup);
             let block = modal_block(title, theme);
             let inner = block.inner(popup);
             f.render_widget(block, popup);
 
-            let max_w = (inner.width as usize).saturating_sub(12).max(10);
+            let max_w = (inner.width as usize).saturating_sub(13).max(10);
             let name_vis = visible_input_tail(name_buf, max_w);
             let mut lines = vec![Line::from(vec![
                 Span::styled(" Name  : ", Style::default().fg(theme.muted)),
@@ -234,16 +241,26 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         },
                     ),
                 ]));
-                if !app.spaces.is_empty() {
+                if *focus == 1 && !space_matches.is_empty() {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "         ",
+                        &space_matches,
+                        *space_suggestion_idx,
+                        max_w,
+                        theme,
+                        theme.secondary,
+                    );
+                } else if !app.spaces.is_empty() {
                     lines.push(Line::from(Span::styled(
-                        "         ↑↓/←→ cycle existing spaces or type new",
+                        "         type to filter or ↑↓ pick existing",
                         Style::default().fg(theme.muted),
                     )));
                 }
             }
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
-                " Tab Next Field   Enter Save   Esc Cancel",
+                " Tab Next/Pick   ↑↓ Select   Enter Save   Esc Cancel",
                 Style::default().fg(theme.primary),
             )));
             f.render_widget(Paragraph::new(lines), inner);
@@ -256,7 +273,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             activity_input,
             status,
             notes_input,
-            ..
+            suggestion_idx,
         } => {
             let is_history = session_id.is_some();
             let title = if is_history {
@@ -264,7 +281,15 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             } else {
                 " Select Space, Project & Activity "
             };
-            let popup = centered_rect(64, if is_history { 17 } else { 14 }, area);
+            let active_matches = match *focus {
+                0 => app.space_suggestions(space_input),
+                1 => app.project_suggestions(space_input, project_input),
+                2 => app.activity_suggestions(project_input, activity_input),
+                _ => Vec::new(),
+            };
+            let extra_h = dropdown_row_count(active_matches.len()) as u16;
+            let base_h = if is_history { 14 } else { 11 };
+            let popup = centered_rect(64, base_h + extra_h, area);
             f.render_widget(Clear, popup);
             let block = modal_block(title, theme);
             let inner = block.inner(popup);
@@ -299,49 +324,91 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             };
             let notes_display = visible_input_tail(notes_input, field_w);
 
-            let mut lines = vec![
-                Line::from(vec![
-                    Span::styled(" Space    : ", Style::default().fg(theme.muted)),
-                    Span::styled(
-                        format!(" {}{} ", space_display, if *focus == 0 { "_" } else { "" }),
-                        if *focus == 0 {
-                            input_style(true)
-                        } else if space_input.is_empty() {
-                            Style::default().fg(theme.muted)
-                        } else {
-                            Style::default().fg(theme.secondary)
-                        },
-                    ),
-                ]),
-                Line::from(Span::styled(
-                    "            ↑↓ cycle existing or type new (optional)",
-                    Style::default().fg(theme.muted),
-                )),
-                Line::raw(""),
-                Line::from(vec![
-                    Span::styled(" Project  : ", Style::default().fg(theme.muted)),
-                    Span::styled(
-                        format!(" {}{} ", proj_display, if *focus == 1 { "_" } else { "" }),
-                        input_style(*focus == 1),
-                    ),
-                ]),
-                Line::from(Span::styled(
-                    "            ↑↓ cycle existing or type new name",
-                    Style::default().fg(theme.muted),
-                )),
-                Line::raw(""),
-                Line::from(vec![
-                    Span::styled(" Activity : ", Style::default().fg(theme.muted)),
-                    Span::styled(
-                        format!(" {}{} ", act_display, if *focus == 2 { "_" } else { "" }),
-                        input_style(*focus == 2),
-                    ),
-                ]),
-                Line::from(Span::styled(
-                    "            ↑↓ cycle existing or type new",
-                    Style::default().fg(theme.muted),
-                )),
-            ];
+            let mut lines = vec![Line::from(vec![
+                Span::styled(" Space    : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", space_display, if *focus == 0 { "_" } else { "" }),
+                    if *focus == 0 {
+                        input_style(true)
+                    } else if space_input.is_empty() {
+                        Style::default().fg(theme.muted)
+                    } else {
+                        Style::default().fg(theme.secondary)
+                    },
+                ),
+            ])];
+            if *focus == 0 {
+                if active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "            type to search or create new (optional)",
+                        Style::default().fg(theme.muted),
+                    )));
+                } else {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "            ",
+                        &active_matches,
+                        *suggestion_idx,
+                        field_w,
+                        theme,
+                        theme.secondary,
+                    );
+                }
+            }
+
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled(" Project  : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", proj_display, if *focus == 1 { "_" } else { "" }),
+                    input_style(*focus == 1),
+                ),
+            ]));
+            if *focus == 1 {
+                if active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "            type to search or create new project",
+                        Style::default().fg(theme.muted),
+                    )));
+                } else {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "            ",
+                        &active_matches,
+                        *suggestion_idx,
+                        field_w,
+                        theme,
+                        theme.primary,
+                    );
+                }
+            }
+
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled(" Activity : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", act_display, if *focus == 2 { "_" } else { "" }),
+                    input_style(*focus == 2),
+                ),
+            ]));
+            if *focus == 2 {
+                if active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        "            type to search or create new activity",
+                        Style::default().fg(theme.muted),
+                    )));
+                } else {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "            ",
+                        &active_matches,
+                        *suggestion_idx,
+                        field_w,
+                        theme,
+                        theme.fg,
+                    );
+                }
+            }
 
             if is_history {
                 lines.push(Line::raw(""));
@@ -364,7 +431,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
-                " Tab Next Field   Enter Save   Esc Cancel",
+                " Tab Next/Pick  ↑↓ Select  → Fill  Enter Save  Esc Cancel",
                 Style::default().fg(theme.primary),
             )));
             f.render_widget(Paragraph::new(lines), inner);
@@ -400,6 +467,77 @@ fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
         )),
     ];
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+const MAX_DROPDOWN_ROWS: usize = 4;
+
+fn dropdown_row_count(total: usize) -> usize {
+    if total == 0 {
+        1
+    } else if total > MAX_DROPDOWN_ROWS {
+        MAX_DROPDOWN_ROWS + 1
+    } else {
+        total
+    }
+}
+
+fn push_dropdown_lines(
+    lines: &mut Vec<Line<'static>>,
+    indent: &str,
+    matches: &[String],
+    selected: Option<usize>,
+    max_w: usize,
+    theme: &Theme,
+    item_color: ratatui::style::Color,
+) {
+    let total = matches.len();
+    let visible_n = total.min(MAX_DROPDOWN_ROWS);
+    let start = match selected {
+        Some(idx) if idx >= visible_n => (idx + 1 - visible_n).min(total - visible_n),
+        _ => 0,
+    };
+    let end = (start + visible_n).min(total);
+    let text_w = max_w.saturating_sub(2).max(8);
+
+    for (idx, item) in matches.iter().enumerate().take(end).skip(start) {
+        let is_sel = selected == Some(idx);
+        let truncated = trunc_ellipsis(item, text_w);
+        if is_sel {
+            lines.push(Line::from(vec![
+                Span::raw(indent.to_string()),
+                Span::styled(
+                    format!("▸ {:<width$}", truncated, width = text_w),
+                    Style::default()
+                        .fg(theme.button_fg())
+                        .bg(theme.primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::raw(indent.to_string()),
+                Span::styled(format!("  {}", truncated), Style::default().fg(item_color)),
+            ]));
+        }
+    }
+    if total > visible_n {
+        lines.push(Line::from(Span::styled(
+            format!("{}  … +{} more (↑↓ scroll)", indent, total - visible_n),
+            Style::default().fg(theme.muted),
+        )));
+    }
+}
+
+fn trunc_ellipsis(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else if max_chars <= 1 {
+        "…".to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars - 1).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn modal_block<'a>(title: &'a str, theme: &Theme) -> Block<'a> {

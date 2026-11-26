@@ -42,9 +42,8 @@ pub enum ModalState {
         activity_input: String,
         status: SessionStatus,
         notes_input: String,
-        space_idx: usize,
-        project_idx: usize,
-        activity_idx: usize,
+        /// Highlighted index in the active field's live filtered dropdown (None = raw typed text)
+        suggestion_idx: Option<usize>,
     },
     /// Quick note editor for active/upcoming session
     NoteEditor {
@@ -64,6 +63,7 @@ pub enum ModalState {
         space_buf: String,
         est_buf: String,
         focus: usize,
+        space_suggestion_idx: Option<usize>,
     },
     /// Edit SQLite database file location from Settings
     DbPathEditor {
@@ -626,6 +626,50 @@ impl App {
         };
     }
 
+    pub fn space_suggestions(&self, query: &str) -> Vec<String> {
+        filter_ranked_matches(self.spaces.iter().cloned(), query)
+    }
+
+    pub fn project_suggestions(&self, space_query: &str, proj_query: &str) -> Vec<String> {
+        let sp_trim = space_query.trim();
+        let scoped: Vec<String> = if sp_trim.is_empty() {
+            self.projects.iter().map(|p| p.name.clone()).collect()
+        } else {
+            let in_space: Vec<String> = self
+                .projects
+                .iter()
+                .filter(|p| {
+                    p.space
+                        .as_deref()
+                        .map(|s| s.eq_ignore_ascii_case(sp_trim))
+                        .unwrap_or(false)
+                })
+                .map(|p| p.name.clone())
+                .collect();
+            if in_space.is_empty() {
+                self.projects.iter().map(|p| p.name.clone()).collect()
+            } else {
+                in_space
+            }
+        };
+        filter_ranked_matches(scoped, proj_query)
+    }
+
+    pub fn activity_suggestions(&self, proj_query: &str, act_query: &str) -> Vec<String> {
+        let p_trim = proj_query.trim();
+        if p_trim.is_empty() {
+            return Vec::new();
+        }
+        let Ok(Some(proj)) = self.db.find_project_by_name_or_id(p_trim) else {
+            return Vec::new();
+        };
+        let acts = self
+            .db
+            .list_activities(Some(&proj.id), true)
+            .unwrap_or_default();
+        filter_ranked_matches(acts.into_iter().map(|a| a.name), act_query)
+    }
+
     pub fn open_context_picker(&mut self, session_id: Option<SessionId>) {
         self.refresh_data();
         let (space_input, proj_input, act_input, status, notes) = if let Some(ref sid) = session_id
@@ -674,9 +718,7 @@ impl App {
             activity_input: act_input,
             status,
             notes_input: notes,
-            space_idx: 0,
-            project_idx: 0,
-            activity_idx: 0,
+            suggestion_idx: None,
         };
     }
 
@@ -1047,6 +1089,7 @@ impl App {
                         space_buf: default_space,
                         est_buf: "2".to_string(),
                         focus: 0,
+                        space_suggestion_idx: None,
                     };
                 }
                 _ => {
@@ -1059,6 +1102,7 @@ impl App {
                             space_buf: String::new(),
                             est_buf: "2".to_string(),
                             focus: 0,
+                            space_suggestion_idx: None,
                         };
                     }
                 }
@@ -1082,6 +1126,7 @@ impl App {
                             space_buf: proj.space.clone().unwrap_or_default(),
                             est_buf: "2".to_string(),
                             focus: 0,
+                            space_suggestion_idx: None,
                         };
                     }
                 }
@@ -1095,6 +1140,7 @@ impl App {
                             space_buf: String::new(),
                             est_buf: act.estimated_pomodoros.to_string(),
                             focus: 0,
+                            space_suggestion_idx: None,
                         };
                     }
                 }
@@ -1565,39 +1611,48 @@ impl App {
                 space_buf,
                 est_buf,
                 focus,
+                space_suggestion_idx,
             } => match key.code {
                 KeyCode::Esc => (),
                 KeyCode::Tab | KeyCode::BackTab => {
+                    if !*is_activity && *focus == 1 {
+                        if let Some(idx) = space_suggestion_idx.take() {
+                            let matches = self.space_suggestions(space_buf);
+                            if let Some(chosen) = matches.get(idx) {
+                                *space_buf = chosen.clone();
+                            }
+                        }
+                    }
                     *focus = 1 - *focus;
+                    *space_suggestion_idx = None;
                     self.modal = modal;
                 }
-                KeyCode::Down | KeyCode::Right
-                    if !*is_activity && *focus == 1 && !self.spaces.is_empty() =>
-                {
-                    let cur = self
-                        .spaces
-                        .iter()
-                        .position(|s| s.eq_ignore_ascii_case(space_buf.trim()));
-                    match cur {
-                        None => *space_buf = self.spaces[0].clone(),
-                        Some(i) if i + 1 < self.spaces.len() => {
-                            *space_buf = self.spaces[i + 1].clone();
-                        }
-                        Some(_) => space_buf.clear(),
+                KeyCode::Down if !*is_activity && *focus == 1 => {
+                    let matches = self.space_suggestions(space_buf);
+                    if !matches.is_empty() {
+                        *space_suggestion_idx = Some(match *space_suggestion_idx {
+                            None => 0,
+                            Some(i) => (i + 1) % matches.len(),
+                        });
                     }
                     self.modal = modal;
                 }
-                KeyCode::Up | KeyCode::Left
-                    if !*is_activity && *focus == 1 && !self.spaces.is_empty() =>
-                {
-                    let cur = self
-                        .spaces
-                        .iter()
-                        .position(|s| s.eq_ignore_ascii_case(space_buf.trim()));
-                    match cur {
-                        None => *space_buf = self.spaces[self.spaces.len() - 1].clone(),
-                        Some(0) => space_buf.clear(),
-                        Some(i) => *space_buf = self.spaces[i - 1].clone(),
+                KeyCode::Up if !*is_activity && *focus == 1 => {
+                    let matches = self.space_suggestions(space_buf);
+                    if !matches.is_empty() {
+                        *space_suggestion_idx = Some(match *space_suggestion_idx {
+                            None => matches.len() - 1,
+                            Some(i) => (i + matches.len() - 1) % matches.len(),
+                        });
+                    }
+                    self.modal = modal;
+                }
+                KeyCode::Right if !*is_activity && *focus == 1 => {
+                    if let Some(idx) = space_suggestion_idx.take() {
+                        let matches = self.space_suggestions(space_buf);
+                        if let Some(chosen) = matches.get(idx) {
+                            *space_buf = chosen.clone();
+                        }
                     }
                     self.modal = modal;
                 }
@@ -1618,6 +1673,7 @@ impl App {
                         est_buf.pop();
                     } else {
                         space_buf.pop();
+                        *space_suggestion_idx = None;
                     }
                     self.modal = modal;
                 }
@@ -1630,10 +1686,19 @@ impl App {
                         }
                     } else {
                         space_buf.push(ch);
+                        *space_suggestion_idx = None;
                     }
                     self.modal = modal;
                 }
                 KeyCode::Enter => {
+                    if !*is_activity && *focus == 1 {
+                        if let Some(idx) = space_suggestion_idx.take() {
+                            let matches = self.space_suggestions(space_buf);
+                            if let Some(chosen) = matches.get(idx) {
+                                *space_buf = chosen.clone();
+                            }
+                        }
+                    }
                     let name = name_buf.trim().to_string();
                     if !name.is_empty() {
                         if *is_activity {
@@ -1702,141 +1767,122 @@ impl App {
                 activity_input,
                 status,
                 notes_input,
-                space_idx,
-                project_idx,
-                activity_idx,
+                suggestion_idx,
             } => {
                 let is_history = session_id.is_some();
                 let max_focus = if is_history { 5 } else { 3 };
+                let accept_selected = |app: &App,
+                                       focus_val: usize,
+                                       s_idx: &mut Option<usize>,
+                                       sp_in: &mut String,
+                                       pr_in: &mut String,
+                                       ac_in: &mut String| {
+                    let Some(idx) = s_idx.take() else {
+                        return;
+                    };
+                    match focus_val {
+                        0 => {
+                            let m = app.space_suggestions(sp_in);
+                            if let Some(chosen) = m.get(idx) {
+                                *sp_in = chosen.clone();
+                            }
+                        }
+                        1 => {
+                            let m = app.project_suggestions(sp_in, pr_in);
+                            if let Some(chosen) = m.get(idx) {
+                                *pr_in = chosen.clone();
+                                if sp_in.trim().is_empty() {
+                                    if let Some(p) = app
+                                        .projects
+                                        .iter()
+                                        .find(|p| p.name.eq_ignore_ascii_case(chosen))
+                                    {
+                                        if let Some(ref psp) = p.space {
+                                            *sp_in = psp.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        2 => {
+                            let m = app.activity_suggestions(pr_in, ac_in);
+                            if let Some(chosen) = m.get(idx) {
+                                *ac_in = chosen.clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                };
+
                 match key.code {
                     KeyCode::Esc => (),
                     KeyCode::Tab => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
                         *focus = (*focus + 1) % max_focus;
                         self.modal = modal;
                     }
                     KeyCode::BackTab => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
                         *focus = (*focus + max_focus - 1) % max_focus;
                         self.modal = modal;
                     }
-                    KeyCode::Down if *focus == 0 && !self.spaces.is_empty() => {
-                        *space_idx = (*space_idx + 1) % (self.spaces.len() + 1);
-                        if *space_idx == 0 {
-                            space_input.clear();
-                        } else if let Some(sp) = self.spaces.get(*space_idx - 1) {
-                            *space_input = sp.clone();
-                        }
-                        *project_idx = 0;
-                        self.modal = modal;
-                    }
-                    KeyCode::Up if *focus == 0 && !self.spaces.is_empty() => {
-                        let len = self.spaces.len() + 1;
-                        *space_idx = (*space_idx + len - 1) % len;
-                        if *space_idx == 0 {
-                            space_input.clear();
-                        } else if let Some(sp) = self.spaces.get(*space_idx - 1) {
-                            *space_input = sp.clone();
-                        }
-                        *project_idx = 0;
-                        self.modal = modal;
-                    }
-                    KeyCode::Down if *focus == 1 && !self.projects.is_empty() => {
-                        let sp_trim = space_input.trim();
-                        let candidates: Vec<&Project> = if sp_trim.is_empty() {
-                            self.projects.iter().collect()
-                        } else {
-                            let in_space: Vec<&Project> = self
-                                .projects
-                                .iter()
-                                .filter(|p| {
-                                    p.space
-                                        .as_deref()
-                                        .map(|s| s.eq_ignore_ascii_case(sp_trim))
-                                        .unwrap_or(false)
-                                })
-                                .collect();
-                            if in_space.is_empty() {
-                                self.projects.iter().collect()
-                            } else {
-                                in_space
-                            }
+                    KeyCode::Down if *focus <= 2 => {
+                        let len = match *focus {
+                            0 => self.space_suggestions(space_input).len(),
+                            1 => self.project_suggestions(space_input, project_input).len(),
+                            2 => self
+                                .activity_suggestions(project_input, activity_input)
+                                .len(),
+                            _ => 0,
                         };
-                        *project_idx = (*project_idx + 1) % (candidates.len() + 1);
-                        if *project_idx == 0 {
-                            project_input.clear();
-                        } else if let Some(p) = candidates.get(*project_idx - 1) {
-                            *project_input = p.name.clone();
-                            if sp_trim.is_empty() {
-                                if let Some(ref psp) = p.space {
-                                    *space_input = psp.clone();
-                                }
-                            }
+                        if len > 0 {
+                            *suggestion_idx = Some(match *suggestion_idx {
+                                None => 0,
+                                Some(i) => (i + 1) % len,
+                            });
                         }
                         self.modal = modal;
                     }
-                    KeyCode::Up if *focus == 1 && !self.projects.is_empty() => {
-                        let sp_trim = space_input.trim();
-                        let candidates: Vec<&Project> = if sp_trim.is_empty() {
-                            self.projects.iter().collect()
-                        } else {
-                            let in_space: Vec<&Project> = self
-                                .projects
-                                .iter()
-                                .filter(|p| {
-                                    p.space
-                                        .as_deref()
-                                        .map(|s| s.eq_ignore_ascii_case(sp_trim))
-                                        .unwrap_or(false)
-                                })
-                                .collect();
-                            if in_space.is_empty() {
-                                self.projects.iter().collect()
-                            } else {
-                                in_space
-                            }
+                    KeyCode::Up if *focus <= 2 => {
+                        let len = match *focus {
+                            0 => self.space_suggestions(space_input).len(),
+                            1 => self.project_suggestions(space_input, project_input).len(),
+                            2 => self
+                                .activity_suggestions(project_input, activity_input)
+                                .len(),
+                            _ => 0,
                         };
-                        let len = candidates.len() + 1;
-                        *project_idx = (*project_idx + len - 1) % len;
-                        if *project_idx == 0 {
-                            project_input.clear();
-                        } else if let Some(p) = candidates.get(*project_idx - 1) {
-                            *project_input = p.name.clone();
-                            if sp_trim.is_empty() {
-                                if let Some(ref psp) = p.space {
-                                    *space_input = psp.clone();
-                                }
-                            }
+                        if len > 0 {
+                            *suggestion_idx = Some(match *suggestion_idx {
+                                None => len - 1,
+                                Some(i) => (i + len - 1) % len,
+                            });
                         }
                         self.modal = modal;
                     }
-                    KeyCode::Down if *focus == 2 => {
-                        if let Ok(Some(proj)) = self.db.find_project_by_name_or_id(project_input) {
-                            if let Ok(acts) = self.db.list_activities(Some(&proj.id), false) {
-                                if !acts.is_empty() {
-                                    *activity_idx = (*activity_idx + 1) % (acts.len() + 1);
-                                    if *activity_idx == 0 {
-                                        activity_input.clear();
-                                    } else if let Some(a) = acts.get(*activity_idx - 1) {
-                                        *activity_input = a.name.clone();
-                                    }
-                                }
-                            }
-                        }
-                        self.modal = modal;
-                    }
-                    KeyCode::Up if *focus == 2 => {
-                        if let Ok(Some(proj)) = self.db.find_project_by_name_or_id(project_input) {
-                            if let Ok(acts) = self.db.list_activities(Some(&proj.id), false) {
-                                if !acts.is_empty() {
-                                    let len = acts.len() + 1;
-                                    *activity_idx = (*activity_idx + len - 1) % len;
-                                    if *activity_idx == 0 {
-                                        activity_input.clear();
-                                    } else if let Some(a) = acts.get(*activity_idx - 1) {
-                                        *activity_input = a.name.clone();
-                                    }
-                                }
-                            }
-                        }
+                    KeyCode::Right if *focus <= 2 => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
                         self.modal = modal;
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if *focus == 3 => {
@@ -1847,12 +1893,15 @@ impl App {
                         match *focus {
                             0 => {
                                 space_input.pop();
+                                *suggestion_idx = None;
                             }
                             1 => {
                                 project_input.pop();
+                                *suggestion_idx = None;
                             }
                             2 => {
                                 activity_input.pop();
+                                *suggestion_idx = None;
                             }
                             4 => {
                                 notes_input.pop();
@@ -1863,15 +1912,32 @@ impl App {
                     }
                     KeyCode::Char(ch) => {
                         match *focus {
-                            0 => space_input.push(ch),
-                            1 => project_input.push(ch),
-                            2 => activity_input.push(ch),
+                            0 => {
+                                space_input.push(ch);
+                                *suggestion_idx = None;
+                            }
+                            1 => {
+                                project_input.push(ch);
+                                *suggestion_idx = None;
+                            }
+                            2 => {
+                                activity_input.push(ch);
+                                *suggestion_idx = None;
+                            }
                             4 => notes_input.push(ch),
                             _ => {}
                         }
                         self.modal = modal;
                     }
                     KeyCode::Enter => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
                         let s_trim = space_input.trim().to_string();
                         let sp_opt = if s_trim.is_empty() {
                             None
@@ -1935,6 +2001,28 @@ impl App {
             }
         }
     }
+}
+
+fn filter_ranked_matches<I>(candidates: I, query: &str) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return candidates.into_iter().collect();
+    }
+    let mut prefix = Vec::new();
+    let mut substring = Vec::new();
+    for item in candidates {
+        let lower = item.to_ascii_lowercase();
+        if lower.starts_with(&q) {
+            prefix.push(item);
+        } else if lower.contains(&q) {
+            substring.push(item);
+        }
+    }
+    prefix.extend(substring);
+    prefix
 }
 
 fn empty_stats(range: StatsRange) -> StatsReport {

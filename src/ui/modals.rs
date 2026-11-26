@@ -182,7 +182,15 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             } else {
                 Vec::new()
             };
-            let extra_h = dropdown_row_count(space_matches.len()) as u16;
+            let show_space_dd = !*is_activity
+                && *focus == 1
+                && !space_matches.is_empty()
+                && (!space_buf.trim().is_empty() || space_suggestion_idx.is_some());
+            let extra_h = if show_space_dd {
+                dropdown_row_count(space_matches.len()) as u16
+            } else {
+                1
+            };
             let popup = centered_rect(60, 10 + extra_h, area);
             f.render_widget(Clear, popup);
             let block = modal_block(title, theme);
@@ -241,7 +249,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         },
                     ),
                 ]));
-                if *focus == 1 && !space_matches.is_empty() {
+                if show_space_dd {
                     push_dropdown_lines(
                         &mut lines,
                         "         ",
@@ -253,7 +261,10 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     );
                 } else if !app.spaces.is_empty() {
                     lines.push(Line::from(Span::styled(
-                        "         type to filter or ↑↓ pick existing",
+                        format!(
+                            "         type to filter or ↑↓ browse ({})",
+                            app.spaces.len()
+                        ),
                         Style::default().fg(theme.muted),
                     )));
                 }
@@ -281,13 +292,26 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             } else {
                 " Select Space, Project & Activity "
             };
-            let active_matches = match *focus {
-                0 => app.space_suggestions(space_input),
-                1 => app.project_suggestions(space_input, project_input),
-                2 => app.activity_suggestions(project_input, activity_input),
-                _ => Vec::new(),
+            let (active_input, active_matches) = match *focus {
+                0 => (space_input.as_str(), app.space_suggestions(space_input)),
+                1 => (
+                    project_input.as_str(),
+                    app.project_suggestions(space_input, project_input),
+                ),
+                2 => (
+                    activity_input.as_str(),
+                    app.activity_suggestions(project_input, activity_input),
+                ),
+                _ => ("", Vec::new()),
             };
-            let extra_h = dropdown_row_count(active_matches.len()) as u16;
+            let show_dropdown = *focus <= 2
+                && !active_matches.is_empty()
+                && (!active_input.trim().is_empty() || suggestion_idx.is_some());
+            let extra_h = if show_dropdown {
+                dropdown_row_count(active_matches.len()) as u16
+            } else {
+                1
+            };
             let base_h = if is_history { 14 } else { 11 };
             let popup = centered_rect(64, base_h + extra_h, area);
             f.render_widget(Clear, popup);
@@ -338,12 +362,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 ),
             ])];
             if *focus == 0 {
-                if active_matches.is_empty() {
-                    lines.push(Line::from(Span::styled(
-                        "            type to search or create new (optional)",
-                        Style::default().fg(theme.muted),
-                    )));
-                } else {
+                if show_dropdown {
                     push_dropdown_lines(
                         &mut lines,
                         "            ",
@@ -353,6 +372,19 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         theme,
                         theme.secondary,
                     );
+                } else if !active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "            type to filter or ↑↓ browse ({})",
+                            active_matches.len()
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        "            type to search or create new (optional)",
+                        Style::default().fg(theme.muted),
+                    )));
                 }
             }
 
@@ -365,12 +397,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 ),
             ]));
             if *focus == 1 {
-                if active_matches.is_empty() {
-                    lines.push(Line::from(Span::styled(
-                        "            type to search or create new project",
-                        Style::default().fg(theme.muted),
-                    )));
-                } else {
+                if show_dropdown {
                     push_dropdown_lines(
                         &mut lines,
                         "            ",
@@ -380,6 +407,19 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         theme,
                         theme.primary,
                     );
+                } else if !active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "            type to filter or ↑↓ browse ({})",
+                            active_matches.len()
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        "            type to search or create new project",
+                        Style::default().fg(theme.muted),
+                    )));
                 }
             }
 
@@ -392,12 +432,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 ),
             ]));
             if *focus == 2 {
-                if active_matches.is_empty() {
-                    lines.push(Line::from(Span::styled(
-                        "            type to search or create new activity",
-                        Style::default().fg(theme.muted),
-                    )));
-                } else {
+                if show_dropdown {
                     push_dropdown_lines(
                         &mut lines,
                         "            ",
@@ -407,6 +442,19 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         theme,
                         theme.fg,
                     );
+                } else if !active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "            type to filter or ↑↓ browse ({})",
+                            active_matches.len()
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        "            type to search or create new activity",
+                        Style::default().fg(theme.muted),
+                    )));
                 }
             }
 

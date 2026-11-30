@@ -421,7 +421,7 @@ impl PomodoroTimer {
                 self.current_batch = (self.current_batch + 1).min(self.plan.batches);
                 self.phase = PomodoroPhase::Work;
                 let total = Duration::from_secs(u64::from(self.plan.work_mins) * 60);
-                self.state = if config.auto_start_work || self.plan.batches > 1 {
+                self.state = if config.auto_start_work {
                     TimerState::Running {
                         deadline: now + total,
                         total,
@@ -558,5 +558,31 @@ mod tests {
         let t_near_end = t0 + Duration::from_secs(23 * 60);
         assert!(timer.adjust_remaining_at(t_near_end, -300));
         assert_eq!(timer.time_remaining_at(t_near_end), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn test_auto_start_work_false_pauses_after_break() {
+        let cfg = Config {
+            auto_start_breaks: true,
+            auto_start_work: false,
+            ..Default::default()
+        };
+        let mut timer = PomodoroTimer::with_plan(SessionPlan::new(25, 5, 2));
+        let t0 = Instant::now();
+        timer.start_at(t0);
+
+        // Complete Work #1 -> enters ShortBreak running
+        let t1 = t0 + Duration::from_secs(1500);
+        timer.tick_at(t1, &cfg).unwrap();
+        assert_eq!(timer.phase, PomodoroPhase::ShortBreak);
+        assert_eq!(timer.status(), TimerStatus::Running);
+
+        // Complete ShortBreak -> enters Work #2 PAUSED (respecting auto_start_work: false)
+        let t2 = t1 + Duration::from_secs(300);
+        timer.tick_at(t2, &cfg).unwrap();
+        assert_eq!(timer.phase, PomodoroPhase::Work);
+        assert_eq!(timer.current_batch, 2);
+        assert_eq!(timer.status(), TimerStatus::Paused);
+        assert_eq!(timer.time_remaining_at(t2), Duration::from_secs(1500));
     }
 }

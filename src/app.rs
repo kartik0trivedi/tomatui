@@ -402,6 +402,7 @@ impl App {
                     self.start_focus_session();
                 } else {
                     self.timer.resume();
+                    self.ensure_active_work_session();
                 }
                 self.set_status("Resumed via CLI");
                 IpcResponse {
@@ -415,6 +416,7 @@ impl App {
                     self.start_focus_session();
                 } else {
                     self.timer.toggle_pause();
+                    self.ensure_active_work_session();
                 }
                 IpcResponse {
                     ok: true,
@@ -514,6 +516,23 @@ impl App {
                 None => p.name.clone(),
             },
             (None, _) => "Unassigned (tag later)".to_string(),
+        }
+    }
+
+    fn ensure_active_work_session(&mut self) {
+        if self.timer.status() == TimerStatus::Running
+            && self.timer.phase == PomodoroPhase::Work
+            && self.active_session_id.is_none()
+        {
+            if let Ok(rec) = self.db.start_session(
+                PomodoroPhase::Work,
+                self.timer.plan.work_mins,
+                self.active_project.as_ref().map(|p| &p.id),
+                self.active_activity.as_ref().map(|a| &a.id),
+                &self.active_note,
+            ) {
+                self.active_session_id = Some(rec.id);
+            }
         }
     }
 

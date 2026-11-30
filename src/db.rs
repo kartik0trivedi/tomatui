@@ -1053,6 +1053,53 @@ impl Database {
         Ok(())
     }
 
+    /// Recovers orphaned `in_progress` sessions left behind by an unclean exit or crash.
+    /// Caps recovered duration at `planned_mins * 60`; marks >= 60s as `partial` and < 60s as `skipped`.
+    pub fn recover_stale_sessions(&self) -> rusqlite::Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, planned_mins, started_at FROM sessions WHERE status = 'in_progress'",
+        )?;
+        let stale: Vec<(SessionId, u32, String)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, SessionId>(0)?,
+                    row.get::<_, i64>(1)? as u32,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        if stale.is_empty() {
+            return Ok(0);
+        }
+
+        let now = Utc::now();
+        let mut recovered = 0usize;
+        for (id, planned_mins, started_at) in stale {
+            let max_secs = i64::from(planned_mins).saturating_mul(60);
+            let (actual_secs, ended_at) = match DateTime::parse_from_rfc3339(&started_at) {
+                Ok(start_dt) => {
+                    let start_utc = start_dt.with_timezone(&Utc);
+                    let elapsed = (now - start_utc).num_seconds().clamp(0, max_secs);
+                    let end_dt = start_utc + Duration::seconds(elapsed);
+                    (elapsed as u32, end_dt.to_rfc3339())
+                }
+                Err(_) => (0, now.to_rfc3339()),
+            };
+            let status = if actual_secs >= 60 {
+                SessionStatus::Partial
+            } else {
+                SessionStatus::Skipped
+            };
+            self.conn.execute(
+                "UPDATE sessions SET status = ?1, actual_secs = ?2, ended_at = ?3 WHERE id = ?4",
+                params![status.as_str(), actual_secs, ended_at, id],
+            )?;
+            recovered += 1;
+        }
+        Ok(recovered)
+    }
+
     pub fn get_session_by_id(&self, id_or_prefix: &str) -> rusqlite::Result<Option<SessionRecord>> {
         let trimmed = id_or_prefix.trim().trim_start_matches('#');
         let like_prefix = format!("{}%", trimmed);
@@ -1688,5 +1735,50 @@ mod tests {
         let (loaded_p3, loaded_a3) = db.load_last_context();
         assert!(loaded_p3.is_none());
         assert!(loaded_a3.is_none());
+    }
+
+    #[test]
+    fn test_recover_stale_in_progress_sessions() {
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now();
+
+        // 1. Orphaned session from 2 hours ago (25m planned) -> partial, capped at 1500s
+        let s_old = db
+            .start_session(PomodoroPhase::Work, 25, None, None, "old crash")
+            .unwrap();
+        let two_hours_ago = (now - Duration::hours(2)).to_rfc3339();
+        db.conn
+            .execute(
+                "UPDATE sessions SET started_at = ?1 WHERE id = ?2",
+                params![two_hours_ago, s_old.id],
+            )
+            .unwrap();
+
+        // 2. Orphaned session from 5 seconds ago -> skipped
+        let s_recent = db
+            .start_session(PomodoroPhase::Work, 25, None, None, "quick crash")
+            .unwrap();
+        let five_secs_ago = (now - Duration::seconds(5)).to_rfc3339();
+        db.conn
+            .execute(
+                "UPDATE sessions SET started_at = ?1 WHERE id = ?2",
+                params![five_secs_ago, s_recent.id],
+            )
+            .unwrap();
+
+        let recovered = db.recover_stale_sessions().unwrap();
+        assert_eq!(recovered, 2);
+
+        let r_old = db.get_session_by_id(s_old.id.as_str()).unwrap().unwrap();
+        assert_eq!(r_old.status, SessionStatus::Partial);
+        assert_eq!(r_old.actual_secs, 1500);
+        assert!(r_old.ended_at.is_some());
+
+        let r_recent = db.get_session_by_id(s_recent.id.as_str()).unwrap().unwrap();
+        assert_eq!(r_recent.status, SessionStatus::Skipped);
+        assert!(r_recent.actual_secs < 60);
+
+        // Idempotent: second call recovers 0
+        assert_eq!(db.recover_stale_sessions().unwrap(), 0);
     }
 }

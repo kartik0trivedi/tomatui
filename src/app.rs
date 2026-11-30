@@ -155,6 +155,7 @@ pub struct App {
 
 impl App {
     pub fn new(db: Database, launch: LaunchOptions) -> Self {
+        let recovered_stale = db.recover_stale_sessions().unwrap_or(0);
         let config = db.load_config();
         let work_mins = launch.work_mins.unwrap_or(config.work_duration_mins);
         let break_mins = launch.break_mins.unwrap_or(config.short_break_mins);
@@ -221,6 +222,13 @@ impl App {
         };
 
         app.refresh_data();
+
+        if recovered_stale > 0 {
+            app.set_status(format!(
+                "Recovered {} interrupted session(s)",
+                recovered_stale
+            ));
+        }
 
         if launch.autostart {
             app.start_focus_session();

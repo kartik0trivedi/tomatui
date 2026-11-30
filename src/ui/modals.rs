@@ -120,6 +120,35 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             ];
             f.render_widget(Paragraph::new(lines), inner);
         }
+        ModalState::CalendarPortEditor { buf } => {
+            let popup = centered_rect(54, 8, area);
+            f.render_widget(Clear, popup);
+            let block = modal_block(" Calendar Feed Port (127.0.0.1) ", theme);
+            let inner = block.inner(popup);
+            f.render_widget(block, popup);
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled(" Port : ", Style::default().fg(theme.muted)),
+                    Span::styled(
+                        format!(" {}_ ", buf),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(theme.highlight)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    "        1024–65535 (blank resets to 17420)",
+                    Style::default().fg(theme.muted),
+                )),
+                Line::raw(""),
+                Line::from(Span::styled(
+                    " Enter Save   Esc Cancel",
+                    Style::default().fg(theme.primary),
+                )),
+            ];
+            f.render_widget(Paragraph::new(lines), inner);
+        }
         ModalState::SpaceEditor {
             original_name,
             name_buf,

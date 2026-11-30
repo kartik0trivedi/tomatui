@@ -15,6 +15,7 @@ use tomatui::{
     app::App,
     cli::{execute_cli, normalize_shorthand_args, Cli, CliDispatch},
     db::Database,
+    ics_server::IcsServerHandle,
     ipc::IpcServer,
     term_osc::TermOsc,
     ui,
@@ -102,8 +103,32 @@ fn run_loop(
 ) -> Result<(), Box<dyn Error>> {
     const TICK_RATE: Duration = Duration::from_millis(100);
     let mut last_tick = Instant::now();
+    let mut ics_server: Option<IcsServerHandle> = None;
 
     loop {
+        // Keep the optional 127.0.0.1 iCalendar feed synced with Settings
+        if app.config.calendar_feed_enabled {
+            let need_start = ics_server
+                .as_ref()
+                .is_none_or(|s| s.port != app.config.calendar_feed_port);
+            if need_start {
+                ics_server = None;
+                match IcsServerHandle::start(
+                    app.db.path().to_path_buf(),
+                    app.config.calendar_feed_port,
+                ) {
+                    Ok(handle) => ics_server = Some(handle),
+                    Err(e) => {
+                        app.config.calendar_feed_enabled = false;
+                        let _ = app.db.save_config(&app.config);
+                        app.set_status(format!("Calendar feed bind failed: {}", e));
+                    }
+                }
+            }
+        } else if ics_server.is_some() {
+            ics_server = None;
+        }
+
         if let Some(server) = ipc_server {
             server.poll(|req| app.handle_ipc(req));
         }

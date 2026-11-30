@@ -14,6 +14,8 @@ pub struct Config {
     pub desktop_notifications: bool,
     pub transparent_background: bool,
     pub theme: ThemeChoice,
+    pub calendar_feed_enabled: bool,
+    pub calendar_feed_port: u16,
 }
 
 impl Default for Config {
@@ -29,6 +31,8 @@ impl Default for Config {
             desktop_notifications: true,
             transparent_background: true,
             theme: ThemeChoice::default(),
+            calendar_feed_enabled: false,
+            calendar_feed_port: crate::ics_server::DEFAULT_CALENDAR_PORT,
         }
     }
 }
@@ -39,5 +43,8 @@ impl Config {
         self.short_break_mins = self.short_break_mins.clamp(1, 60);
         self.long_break_mins = self.long_break_mins.clamp(1, 90);
         self.long_break_interval = self.long_break_interval.clamp(1, 24);
+        if self.calendar_feed_port < 1024 {
+            self.calendar_feed_port = crate::ics_server::DEFAULT_CALENDAR_PORT;
+        }
     }
 }

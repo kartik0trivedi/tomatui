@@ -21,3 +21,9 @@ directories = "6.0"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = "s"

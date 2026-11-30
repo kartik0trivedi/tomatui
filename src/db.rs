@@ -1337,6 +1337,13 @@ impl Database {
         Ok(out)
     }
 
+    pub fn export_ics(&self, filter: &SessionFilter, cal_name: &str) -> rusqlite::Result<String> {
+        let mut work_filter = filter.clone();
+        work_filter.work_only = true;
+        let sessions = self.list_sessions(&work_filter)?;
+        Ok(crate::ics::render_ics(&sessions, cal_name))
+    }
+
     /// Idempotently imports spaces, projects, and activities in a single SQLite transaction.
     pub fn bulk_import(
         &self,

@@ -208,10 +208,23 @@ fn test_all_views_and_modals_render_without_panic() {
     assert!(app.pending_delete.is_none());
     assert_eq!(app.sessions.len(), initial_sessions - 1); // Deleted on second 'd'
 
-    // 11. Settings row 10 responds to 'e' (universal Edit)
+    // 11. Settings row 10 & 11 respond to 'e' (universal Edit)
     app.on_key(key(KeyCode::Char(',')));
     app.settings_idx = 10;
     app.on_key(key(KeyCode::Char('e')));
     assert!(matches!(app.modal, ModalState::DbPathEditor { .. }));
     app.on_key(key(KeyCode::Esc));
+
+    app.settings_idx = 11;
+    app.on_key(key(KeyCode::Char('e')));
+    assert!(matches!(app.modal, ModalState::CalendarPortEditor { .. }));
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    for _ in 0..5 {
+        app.on_key(key(KeyCode::Backspace));
+    }
+    for ch in "18080".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(app.config.calendar_feed_port, 18080);
 }

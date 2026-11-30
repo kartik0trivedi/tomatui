@@ -1,4 +1,5 @@
 use crate::db::{Database, ImportPayload, SessionFilter, SessionStatus, StatsRange};
+use crate::ics_server;
 use crate::ipc::{self, IpcRequest};
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
@@ -107,8 +108,9 @@ pub enum Command {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Export session history as JSON or CSV
+    /// Export session history as JSON, CSV, or iCalendar (ICS)
     Export {
+        /// Output format: json, csv, or ics
         #[arg(long, default_value = "json")]
         format: String,
         #[arg(long)]
@@ -119,6 +121,11 @@ pub enum Command {
         space: Option<String>,
         #[arg(long)]
         project: Option<String>,
+    },
+    /// Serve or inspect local offline iCalendar (ICS) feeds on 127.0.0.1
+    Calendar {
+        #[command(subcommand)]
+        action: CalendarCmd,
     },
     /// Inspect or control a live running tomatui TUI instance over Unix IPC
     Live {
@@ -134,6 +141,22 @@ pub enum Command {
     },
     /// Print the active SQLite database path
     DbPath,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CalendarCmd {
+    /// Run a read-only local 127.0.0.1 HTTP iCalendar server for Apple Calendar, Outlook & Thunderbird
+    Serve {
+        /// Localhost port to bind (default: from Settings or 17420)
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Print local subscription URLs (all sessions + per-Space feeds)
+    Url {
+        /// Localhost port (default: from Settings or 17420)
+        #[arg(long)]
+        port: Option<u16>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -250,6 +273,7 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "stats",
     "import",
     "export",
+    "calendar",
     "live",
     "status",
     "completions",
@@ -848,6 +872,64 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
             }
             Ok(CliDispatch::Handled)
         }
+        Some(Command::Calendar { action }) => {
+            let cfg = db.load_config();
+            match action {
+                CalendarCmd::Serve { port } => {
+                    let p = port.unwrap_or(cfg.calendar_feed_port).max(1024);
+                    eprintln!(
+                        "Serving offline iCalendar feed on http://127.0.0.1:{}/tomatui.ics (Ctrl+C to stop)",
+                        p
+                    );
+                    eprintln!("Per-space feeds: http://127.0.0.1:{}/space/<Space>.ics", p);
+                    ics_server::serve_blocking(db.path(), p)?;
+                }
+                CalendarCmd::Url { port } => {
+                    let p = port.unwrap_or(cfg.calendar_feed_port).max(1024);
+                    let spaces = db.list_spaces().map_err(|e| e.to_string())?;
+                    let all_url = format!("http://127.0.0.1:{}/tomatui.ics", p);
+                    let space_urls: Vec<serde_json::Value> = spaces
+                        .iter()
+                        .map(|s| {
+                            serde_json::json!({
+                                "space": s,
+                                "url": format!(
+                                    "http://127.0.0.1:{}/space/{}.ics",
+                                    p,
+                                    ics_server::percent_encode(s)
+                                )
+                            })
+                        })
+                        .collect();
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "port": p,
+                                "feed_enabled_in_tui": cfg.calendar_feed_enabled,
+                                "all": all_url,
+                                "spaces": space_urls,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        println!("All sessions : {}", all_url);
+                        for s in &spaces {
+                            println!(
+                                "Space {:<7}: http://127.0.0.1:{}/space/{}.ics",
+                                s,
+                                p,
+                                ics_server::percent_encode(s)
+                            );
+                        }
+                        println!(
+                            "\nSubscribe in Apple Calendar, Classic Outlook, or Thunderbird while `tomatui` (with Local Calendar Feed: On) or `tomatui calendar serve` is running."
+                        );
+                    }
+                }
+            }
+            Ok(CliDispatch::Handled)
+        }
         Some(Command::Export {
             format,
             from,
@@ -855,6 +937,10 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
             space,
             project,
         }) => {
+            let cal_name = match space.as_deref() {
+                Some(sp) if !sp.trim().is_empty() => format!("tomatui — {}", sp.trim()),
+                _ => "tomatui".to_string(),
+            };
             let filter = SessionFilter {
                 from_date: from,
                 to_date: to,
@@ -868,6 +954,12 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                 "csv" => {
                     let csv = db.export_csv(&filter).map_err(|e| e.to_string())?;
                     print!("{}", csv);
+                }
+                "ics" | "ical" => {
+                    let ics_out = db
+                        .export_ics(&filter, &cal_name)
+                        .map_err(|e| e.to_string())?;
+                    print!("{}", ics_out);
                 }
                 _ => {
                     let sessions = db.list_sessions(&filter).map_err(|e| e.to_string())?;
@@ -1002,9 +1094,18 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
                 ]
             },
             {
-                "command": "tomatui export [--format json|csv] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--space <SPACE>] [--project <PROJECT>]",
+                "command": "tomatui export [--format json|csv|ics] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--space <SPACE>] [--project <PROJECT>]",
                 "examples": [
-                    "tomatui export --format csv --space Work"
+                    "tomatui export --format csv --space Work",
+                    "tomatui export --format ics --space Work > work.ics"
+                ]
+            },
+            {
+                "command": "tomatui calendar serve|url [--port 17420]",
+                "description": "Serve read-only offline iCalendar (ICS) feeds on 127.0.0.1 for Apple Calendar, Classic Outlook, and Thunderbird",
+                "examples": [
+                    "tomatui calendar url --json",
+                    "tomatui calendar serve --port 17420"
                 ]
             },
             {
@@ -1142,6 +1243,9 @@ mod tests {
             vec!["tomatui", "status", "--json"],
             vec!["tomatui", "live", "pause", "--json"],
             vec!["tomatui", "completions", "zsh"],
+            vec!["tomatui", "calendar", "url", "--json"],
+            vec!["tomatui", "calendar", "serve", "--port", "17420"],
+            vec!["tomatui", "export", "--format", "ics"],
         ] {
             let norm = normalize_shorthand_args(argv);
             let cli = Cli::try_parse_from(norm).unwrap();

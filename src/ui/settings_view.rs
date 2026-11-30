@@ -58,6 +58,17 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             "Data Location (SQLite)",
             format!("{}  (Enter/e to change)", db_display),
         ),
+        (
+            "Local Calendar Feed",
+            if cfg.calendar_feed_enabled {
+                format!(
+                    "On  (127.0.0.1:{}/tomatui.ics · e: port)",
+                    cfg.calendar_feed_port
+                )
+            } else {
+                format!("Off (127.0.0.1:{} · e: port)", cfg.calendar_feed_port)
+            },
+        ),
     ];
 
     let items: Vec<ListItem> = rows

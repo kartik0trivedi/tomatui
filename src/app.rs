@@ -69,6 +69,10 @@ pub enum ModalState {
     DbPathEditor {
         buf: String,
     },
+    /// Edit local 127.0.0.1 iCalendar feed port from Settings
+    CalendarPortEditor {
+        buf: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -840,7 +844,7 @@ impl App {
                 ActiveTab::Settings => {
                     if hit(self.click_targets.settings_list_area) {
                         let idx = (row - self.click_targets.settings_list_area.y) as usize;
-                        if idx < 11 {
+                        if idx < 12 {
                             self.settings_idx = idx;
                         }
                     }
@@ -1331,7 +1335,7 @@ impl App {
     }
 
     fn handle_settings_key(&mut self, key: KeyEvent) {
-        const TOTAL_ITEMS: usize = 11;
+        const TOTAL_ITEMS: usize = 12;
         match key.code {
             KeyCode::Esc => {
                 let target = if self.previous_tab == ActiveTab::Settings {
@@ -1361,6 +1365,11 @@ impl App {
             KeyCode::Char('e') if self.settings_idx == 10 => {
                 self.modal = ModalState::DbPathEditor {
                     buf: Database::display_short_path(self.db.path()),
+                };
+            }
+            KeyCode::Char('e') if self.settings_idx == 11 => {
+                self.modal = ModalState::CalendarPortEditor {
+                    buf: self.config.calendar_feed_port.to_string(),
                 };
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
@@ -1413,6 +1422,17 @@ impl App {
                 } else {
                     self.config.theme.prev()
                 };
+            }
+            11 => {
+                self.config.calendar_feed_enabled = !self.config.calendar_feed_enabled;
+                if self.config.calendar_feed_enabled {
+                    self.set_status(format!(
+                        "Calendar feed: http://127.0.0.1:{}/tomatui.ics",
+                        self.config.calendar_feed_port
+                    ));
+                } else {
+                    self.set_status("Local calendar feed stopped");
+                }
             }
             _ => {}
         }
@@ -1543,6 +1563,38 @@ impl App {
                         self.set_status(format!("Could not change path: {}", err));
                     }
                 },
+                _ => self.modal = modal,
+            },
+            ModalState::CalendarPortEditor { buf } => match key.code {
+                KeyCode::Esc => (),
+                KeyCode::Backspace => {
+                    buf.pop();
+                    self.modal = modal;
+                }
+                KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                    if buf.len() < 5 {
+                        buf.push(ch);
+                    }
+                    self.modal = modal;
+                }
+                KeyCode::Enter => {
+                    let trimmed = buf.trim();
+                    let next_port = if trimmed.is_empty() {
+                        Some(crate::ics_server::DEFAULT_CALENDAR_PORT)
+                    } else {
+                        trimmed.parse::<u16>().ok().filter(|&p| p >= 1024)
+                    };
+                    if let Some(port) = next_port {
+                        self.config.calendar_feed_port = port;
+                        let _ = self.db.save_config(&self.config);
+                        self.set_status(format!(
+                            "Calendar feed port set to {} (http://127.0.0.1:{}/tomatui.ics)",
+                            port, port
+                        ));
+                    } else {
+                        self.set_status("Port must be between 1024 and 65535");
+                    }
+                }
                 _ => self.modal = modal,
             },
             ModalState::SpaceEditor {

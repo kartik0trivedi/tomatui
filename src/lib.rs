@@ -3,6 +3,8 @@ pub mod audio;
 pub mod cli;
 pub mod config;
 pub mod db;
+pub mod ics;
+pub mod ics_server;
 pub mod ids;
 pub mod ipc;
 pub mod term_osc;

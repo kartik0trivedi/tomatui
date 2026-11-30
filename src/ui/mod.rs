@@ -162,7 +162,7 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 "↑↓ Move   Enter Open   Space Start   p Focus   t Plan   q Quit  "
             }
         }
-        ActiveTab::Timer => "Space Pause   s Skip   p Focus   n Note   Esc Stop   q Quit  ",
+        ActiveTab::Timer => "Space Pause   ±5m   s Skip   p Focus   n Note   Esc Stop   q Quit  ",
         ActiveTab::Projects => {
             "←→ Pane   a Add   e Edit   Space Done   Enter Select   d Del   q Quit  "
         }

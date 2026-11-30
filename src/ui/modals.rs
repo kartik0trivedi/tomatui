@@ -517,7 +517,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 }
 
 fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
-    let popup = centered_rect(72, 18, area);
+    let popup = centered_rect(72, 19, area);
     f.render_widget(Clear, popup);
     let block = modal_block(" Keyboard & Mouse Shortcuts ", theme);
     let inner = block.inner(popup);
@@ -531,6 +531,7 @@ fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
         Line::from("   Enter / Space     Start, Pause, or Resume"),
         Line::from("   p                 Assign or change Space / Project / Activity"),
         Line::from("   t                 Set Plan (presets or focus, break, batches)"),
+        Line::from("   + / -             Extend or trim active timer by 5 minutes"),
         Line::from("   n / s / Esc       Edit note / Skip phase / Stop"),
         Line::raw(""),
         Line::from(" Projects: ←→ panes · a Add · e Edit · Space Done · d×2 Del"),

@@ -259,6 +259,79 @@ impl PomodoroTimer {
         spent
     }
 
+    /// Extends (`delta_secs > 0`) or trims (`delta_secs < 0`) the active phase without stopping.
+    /// Keeps at least 60s remaining when trimming and caps total duration at 180 minutes.
+    pub fn adjust_remaining(&mut self, delta_secs: i64) -> bool {
+        self.adjust_remaining_at(Instant::now(), delta_secs)
+    }
+
+    pub fn adjust_remaining_at(&mut self, now: Instant, delta_secs: i64) -> bool {
+        const MAX_TOTAL: Duration = Duration::from_secs(180 * 60);
+        const MIN_REMAINING: Duration = Duration::from_secs(60);
+
+        match self.state {
+            TimerState::Idle => false,
+            TimerState::Running { deadline, total } => {
+                let rem = deadline.saturating_duration_since(now);
+                if delta_secs >= 0 {
+                    let add = Duration::from_secs(delta_secs as u64);
+                    let headroom = MAX_TOTAL.saturating_sub(total);
+                    let actual_add = add.min(headroom);
+                    if actual_add.is_zero() {
+                        return false;
+                    }
+                    self.state = TimerState::Running {
+                        deadline: now + rem + actual_add,
+                        total: total + actual_add,
+                    };
+                    true
+                } else {
+                    let sub = Duration::from_secs(delta_secs.unsigned_abs());
+                    let new_rem = rem.saturating_sub(sub).max(MIN_REMAINING).min(rem);
+                    let actual_sub = rem.saturating_sub(new_rem);
+                    if actual_sub.is_zero() {
+                        return false;
+                    }
+                    self.state = TimerState::Running {
+                        deadline: now + new_rem,
+                        total: total.saturating_sub(actual_sub).max(new_rem),
+                    };
+                    true
+                }
+            }
+            TimerState::Paused { remaining, total } => {
+                if delta_secs >= 0 {
+                    let add = Duration::from_secs(delta_secs as u64);
+                    let headroom = MAX_TOTAL.saturating_sub(total);
+                    let actual_add = add.min(headroom);
+                    if actual_add.is_zero() {
+                        return false;
+                    }
+                    self.state = TimerState::Paused {
+                        remaining: remaining + actual_add,
+                        total: total + actual_add,
+                    };
+                    true
+                } else {
+                    let sub = Duration::from_secs(delta_secs.unsigned_abs());
+                    let new_rem = remaining
+                        .saturating_sub(sub)
+                        .max(MIN_REMAINING)
+                        .min(remaining);
+                    let actual_sub = remaining.saturating_sub(new_rem);
+                    if actual_sub.is_zero() {
+                        return false;
+                    }
+                    self.state = TimerState::Paused {
+                        remaining: new_rem,
+                        total: total.saturating_sub(actual_sub).max(new_rem),
+                    };
+                    true
+                }
+            }
+        }
+    }
+
     /// Smooth fractional progress in `[0.0, 1.0]` driven by monotonic `Instant`
     /// so the 8× sub-cell progress bar glides fluidly between seconds.
     pub fn progress_ratio_at(&self, now: Instant) -> f64 {
@@ -463,5 +536,27 @@ mod tests {
             timer.time_remaining_at(t_resume + Duration::from_millis(4_500)),
             Duration::from_secs(40)
         );
+    }
+
+    #[test]
+    fn test_adjust_remaining_extend_and_trim() {
+        let mut timer = PomodoroTimer::with_plan(SessionPlan::new(25, 5, 1));
+        let t0 = Instant::now();
+        assert!(!timer.adjust_remaining_at(t0, 300)); // Idle -> no-op
+
+        timer.start_at(t0);
+        // Extend by +5m -> 30m total
+        assert!(timer.adjust_remaining_at(t0, 300));
+        assert_eq!(timer.time_remaining_at(t0), Duration::from_secs(30 * 60));
+        assert_eq!(timer.total_duration(), Duration::from_secs(30 * 60));
+
+        // Trim by -5m -> back to 25m
+        assert!(timer.adjust_remaining_at(t0, -300));
+        assert_eq!(timer.time_remaining_at(t0), Duration::from_secs(25 * 60));
+
+        // Trimming near end clamps cleanly to 60s minimum
+        let t_near_end = t0 + Duration::from_secs(23 * 60);
+        assert!(timer.adjust_remaining_at(t_near_end, -300));
+        assert_eq!(timer.time_remaining_at(t_near_end), Duration::from_secs(60));
     }
 }

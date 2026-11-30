@@ -1010,6 +1010,14 @@ impl App {
                     self.refresh_data();
                 }
                 KeyCode::Esc => self.stop_active_session(),
+                KeyCode::Char('+') | KeyCode::Char('=') if self.timer.adjust_remaining(300) => {
+                    let (m, s) = self.timer.formatted_time();
+                    self.set_status(format!("+5m ({:02}:{:02} left)", m, s));
+                }
+                KeyCode::Char('-') if self.timer.adjust_remaining(-300) => {
+                    let (m, s) = self.timer.formatted_time();
+                    self.set_status(format!("-5m ({:02}:{:02} left)", m, s));
+                }
                 KeyCode::Char('p') => self.open_context_picker(None),
                 KeyCode::Char('n') => {
                     self.modal = ModalState::NoteEditor {

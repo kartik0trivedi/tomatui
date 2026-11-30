@@ -166,7 +166,7 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         ActiveTab::Projects => {
             "←→ Pane   a Add   e Edit   Space Done   Enter Select   d Del   q Quit  "
         }
-        ActiveTab::History => "←→ Space   e/Enter Edit   u Unassigned   d Del   ? Help   q Quit  ",
+        ActiveTab::History => "←→ Space   a Log   e/Enter Edit   u Unassigned   d Del   q Quit  ",
         ActiveTab::Stats => "←→ Space   r Cycle Range   ? Help   q Quit  ",
         ActiveTab::Settings => "1-4 Tabs   Esc Back   ↑↓ Select   ←→/Enter/e Edit   q Quit  ",
     };

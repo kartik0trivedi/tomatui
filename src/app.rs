@@ -2,8 +2,8 @@ use crate::audio;
 use crate::cli::LaunchOptions;
 use crate::config::Config;
 use crate::db::{
-    Activity, Database, Project, SessionFilter, SessionRecord, SessionStatus, StatsRange,
-    StatsReport,
+    parse_manual_start_time, Activity, Database, Project, SessionFilter, SessionRecord,
+    SessionStatus, StatsRange, StatsReport,
 };
 use crate::ids::{ActivityId, ProjectId, SessionId};
 use crate::ipc::{IpcRequest, IpcResponse, LiveStatus};
@@ -72,6 +72,17 @@ pub enum ModalState {
     /// Edit local 127.0.0.1 iCalendar feed port from Settings
     CalendarPortEditor {
         buf: String,
+    },
+    /// Log a retroactive/manual focus session from History (`a`)
+    LogSession {
+        focus: usize, // 0=space, 1=project, 2=activity, 3=duration(m), 4=when, 5=notes
+        space_input: String,
+        project_input: String,
+        activity_input: String,
+        duration_buf: String,
+        when_buf: String,
+        notes_input: String,
+        suggestion_idx: Option<usize>,
     },
 }
 
@@ -1311,6 +1322,32 @@ impl App {
                 self.selected_session_idx = 0;
                 self.refresh_data();
             }
+            KeyCode::Char('a') => {
+                self.refresh_data();
+                let default_space = self
+                    .active_history_space()
+                    .map(ToString::to_string)
+                    .or_else(|| self.active_project.as_ref().and_then(|p| p.space.clone()))
+                    .unwrap_or_default();
+                let default_proj = if self.active_history_space().is_some() {
+                    String::new()
+                } else {
+                    self.active_project
+                        .as_ref()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default()
+                };
+                self.modal = ModalState::LogSession {
+                    focus: 0,
+                    space_input: default_space,
+                    project_input: default_proj,
+                    activity_input: String::new(),
+                    duration_buf: self.config.work_duration_mins.to_string(),
+                    when_buf: "now".to_string(),
+                    notes_input: String::new(),
+                    suggestion_idx: None,
+                };
+            }
             KeyCode::Char('e') | KeyCode::Enter => {
                 if let Some(sess) = self.sessions.get(self.selected_session_idx) {
                     let sid = sess.id.clone();
@@ -1627,6 +1664,252 @@ impl App {
                 }
                 _ => self.modal = modal,
             },
+            ModalState::LogSession {
+                focus,
+                space_input,
+                project_input,
+                activity_input,
+                duration_buf,
+                when_buf,
+                notes_input,
+                suggestion_idx,
+            } => {
+                let accept_selected = |app: &App,
+                                       focus_val: usize,
+                                       s_idx: &mut Option<usize>,
+                                       sp_in: &mut String,
+                                       pr_in: &mut String,
+                                       ac_in: &mut String| {
+                    let Some(idx) = s_idx.take() else {
+                        return;
+                    };
+                    match focus_val {
+                        0 => {
+                            let m = app.space_suggestions(sp_in);
+                            if let Some(chosen) = m.get(idx) {
+                                *sp_in = chosen.clone();
+                            }
+                        }
+                        1 => {
+                            let m = app.project_suggestions(sp_in, pr_in);
+                            if let Some(chosen) = m.get(idx) {
+                                *pr_in = chosen.clone();
+                                if sp_in.trim().is_empty() {
+                                    if let Some(p) = app
+                                        .projects
+                                        .iter()
+                                        .find(|p| p.name.eq_ignore_ascii_case(chosen))
+                                    {
+                                        if let Some(ref psp) = p.space {
+                                            *sp_in = psp.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        2 => {
+                            let m = app.activity_suggestions(pr_in, ac_in);
+                            if let Some(chosen) = m.get(idx) {
+                                *ac_in = chosen.clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                };
+
+                match key.code {
+                    KeyCode::Esc => (),
+                    KeyCode::Tab => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
+                        *focus = (*focus + 1) % 6;
+                        self.modal = modal;
+                    }
+                    KeyCode::BackTab => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
+                        *focus = (*focus + 5) % 6;
+                        self.modal = modal;
+                    }
+                    KeyCode::Down if *focus <= 2 => {
+                        let len = match *focus {
+                            0 => self.space_suggestions(space_input).len(),
+                            1 => self.project_suggestions(space_input, project_input).len(),
+                            2 => self
+                                .activity_suggestions(project_input, activity_input)
+                                .len(),
+                            _ => 0,
+                        };
+                        if len > 0 {
+                            *suggestion_idx = Some(match *suggestion_idx {
+                                None => 0,
+                                Some(i) => (i + 1) % len,
+                            });
+                        }
+                        self.modal = modal;
+                    }
+                    KeyCode::Up if *focus <= 2 => {
+                        let len = match *focus {
+                            0 => self.space_suggestions(space_input).len(),
+                            1 => self.project_suggestions(space_input, project_input).len(),
+                            2 => self
+                                .activity_suggestions(project_input, activity_input)
+                                .len(),
+                            _ => 0,
+                        };
+                        if len > 0 {
+                            *suggestion_idx = Some(match *suggestion_idx {
+                                None => len - 1,
+                                Some(i) => (i + len - 1) % len,
+                            });
+                        }
+                        self.modal = modal;
+                    }
+                    KeyCode::Right if *focus <= 2 => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
+                        self.modal = modal;
+                    }
+                    KeyCode::Up | KeyCode::Right if *focus == 3 => {
+                        let cur = duration_buf.parse::<u32>().unwrap_or(25);
+                        *duration_buf = (cur + 5).min(480).to_string();
+                        self.modal = modal;
+                    }
+                    KeyCode::Down | KeyCode::Left if *focus == 3 => {
+                        let cur = duration_buf.parse::<u32>().unwrap_or(25);
+                        *duration_buf = cur.saturating_sub(5).max(1).to_string();
+                        self.modal = modal;
+                    }
+                    KeyCode::Backspace => {
+                        match *focus {
+                            0 => {
+                                space_input.pop();
+                                *suggestion_idx = None;
+                            }
+                            1 => {
+                                project_input.pop();
+                                *suggestion_idx = None;
+                            }
+                            2 => {
+                                activity_input.pop();
+                                *suggestion_idx = None;
+                            }
+                            3 => {
+                                duration_buf.pop();
+                            }
+                            4 => {
+                                when_buf.pop();
+                            }
+                            5 => {
+                                notes_input.pop();
+                            }
+                            _ => {}
+                        }
+                        self.modal = modal;
+                    }
+                    KeyCode::Char(ch) => {
+                        match *focus {
+                            0 => {
+                                space_input.push(ch);
+                                *suggestion_idx = None;
+                            }
+                            1 => {
+                                project_input.push(ch);
+                                *suggestion_idx = None;
+                            }
+                            2 => {
+                                activity_input.push(ch);
+                                *suggestion_idx = None;
+                            }
+                            3 if ch.is_ascii_digit() && duration_buf.len() < 3 => {
+                                duration_buf.push(ch);
+                            }
+                            4 => when_buf.push(ch),
+                            5 => notes_input.push(ch),
+                            _ => {}
+                        }
+                        self.modal = modal;
+                    }
+                    KeyCode::Enter => {
+                        accept_selected(
+                            self,
+                            *focus,
+                            suggestion_idx,
+                            space_input,
+                            project_input,
+                            activity_input,
+                        );
+                        let mins = duration_buf
+                            .trim()
+                            .parse::<u32>()
+                            .unwrap_or(self.config.work_duration_mins)
+                            .clamp(1, 480);
+                        match parse_manual_start_time(when_buf, mins) {
+                            Ok(started_at) => {
+                                let s_trim = space_input.trim();
+                                let sp_opt = if s_trim.is_empty() {
+                                    None
+                                } else {
+                                    Some(s_trim)
+                                };
+                                let p_trim = project_input.trim();
+                                let a_trim = activity_input.trim();
+                                let resolved_proj = if p_trim.is_empty() {
+                                    None
+                                } else {
+                                    self.db
+                                        .get_or_create_project_in_space(p_trim, sp_opt, None)
+                                        .ok()
+                                };
+                                let resolved_act = match (&resolved_proj, a_trim.is_empty()) {
+                                    (Some(p), false) => {
+                                        self.db.get_or_create_activity(&p.id, a_trim, 1).ok()
+                                    }
+                                    _ => None,
+                                };
+                                if let Ok(rec) = self.db.log_manual_session(
+                                    mins,
+                                    started_at,
+                                    resolved_proj.as_ref().map(|p| &p.id),
+                                    resolved_act.as_ref().map(|a| &a.id),
+                                    SessionStatus::Completed,
+                                    notes_input,
+                                ) {
+                                    self.set_status(format!(
+                                        "Logged {}m session ({})",
+                                        rec.actual_mins(),
+                                        rec.short_id()
+                                    ));
+                                    self.refresh_data();
+                                }
+                            }
+                            Err(msg) => {
+                                self.set_status(msg);
+                                self.modal = modal;
+                            }
+                        }
+                    }
+                    _ => self.modal = modal,
+                }
+            }
             ModalState::SpaceEditor {
                 original_name,
                 name_buf,

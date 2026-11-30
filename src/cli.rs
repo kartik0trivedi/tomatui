@@ -1,4 +1,6 @@
-use crate::db::{Database, ImportPayload, SessionFilter, SessionStatus, StatsRange};
+use crate::db::{
+    parse_manual_start_time, Database, ImportPayload, SessionFilter, SessionStatus, StatsRange,
+};
 use crate::ics_server;
 use crate::ipc::{self, IpcRequest};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -230,6 +232,27 @@ pub enum ActivityCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum SessionCmd {
+    /// Log a retroactive / missed focus session
+    Add {
+        /// Duration in minutes (1–480)
+        #[arg(short = 'd', long = "mins", default_value_t = 25)]
+        mins: u32,
+        /// Optional space name
+        #[arg(long)]
+        space: Option<String>,
+        /// Optional project name (auto-created if new)
+        #[arg(long)]
+        project: Option<String>,
+        /// Optional activity name (requires --project)
+        #[arg(long)]
+        activity: Option<String>,
+        /// Start time: 'now' (ended just now), 'HH:MM', 'YYYY-MM-DD HH:MM', or RFC 3339
+        #[arg(long, default_value = "now")]
+        at: String,
+        /// Optional notes
+        #[arg(long, default_value = "")]
+        notes: String,
+    },
     List {
         #[arg(long)]
         from: Option<String>,
@@ -689,6 +712,54 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
         }
         Some(Command::Sessions { action }) => {
             match action {
+                SessionCmd::Add {
+                    mins,
+                    space,
+                    project,
+                    activity,
+                    at,
+                    notes,
+                } => {
+                    let started_at = parse_manual_start_time(&at, mins)?;
+                    let proj = match project.as_deref() {
+                        Some(p) if !p.trim().is_empty() => Some(
+                            db.get_or_create_project_in_space(p, space.as_deref(), None)
+                                .map_err(|e| e.to_string())?,
+                        ),
+                        _ => None,
+                    };
+                    let act = match (&proj, activity.as_deref()) {
+                        (Some(p), Some(a)) if !a.trim().is_empty() => Some(
+                            db.get_or_create_activity(&p.id, a, 1)
+                                .map_err(|e| e.to_string())?,
+                        ),
+                        (None, Some(a)) if !a.trim().is_empty() => {
+                            return Err("Specify --project when logging an activity".to_string());
+                        }
+                        _ => None,
+                    };
+                    let rec = db
+                        .log_manual_session(
+                            mins,
+                            started_at,
+                            proj.as_ref().map(|p| &p.id),
+                            act.as_ref().map(|a| &a.id),
+                            SessionStatus::Completed,
+                            &notes,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec).unwrap());
+                    } else {
+                        println!(
+                            "Logged {}m session ({}) -> {} / {}",
+                            rec.actual_mins(),
+                            rec.short_id(),
+                            rec.project_name.as_deref().unwrap_or("Unassigned"),
+                            rec.activity_name.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
                 SessionCmd::List {
                     from,
                     to,
@@ -1079,8 +1150,9 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
                 }
             },
             {
-                "command": "tomatui sessions list|edit|delete",
+                "command": "tomatui sessions add|list|edit|delete",
                 "examples": [
+                    "tomatui sessions add --mins 40 --space Work --project backend-api --activity \"API schema\" --at 09:30 --notes \"Deep work\" --json",
                     "tomatui sessions list --space Work --json",
                     "tomatui sessions list --unassigned --json",
                     "tomatui sessions edit <ID_PREFIX> --project backend-api --activity \"API schema\" --notes \"Done\" --json"
@@ -1246,6 +1318,16 @@ mod tests {
             vec!["tomatui", "calendar", "url", "--json"],
             vec!["tomatui", "calendar", "serve", "--port", "17420"],
             vec!["tomatui", "export", "--format", "ics"],
+            vec![
+                "tomatui",
+                "sessions",
+                "add",
+                "--mins",
+                "40",
+                "--project",
+                "backend-api",
+                "--json",
+            ],
         ] {
             let norm = normalize_shorthand_args(argv);
             let cli = Cli::try_parse_from(norm).unwrap();

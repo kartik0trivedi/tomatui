@@ -149,6 +149,198 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             ];
             f.render_widget(Paragraph::new(lines), inner);
         }
+        ModalState::LogSession {
+            focus,
+            space_input,
+            project_input,
+            activity_input,
+            duration_buf,
+            when_buf,
+            notes_input,
+            suggestion_idx,
+        } => {
+            let (active_input, active_matches) = match *focus {
+                0 => (space_input.as_str(), app.space_suggestions(space_input)),
+                1 => (
+                    project_input.as_str(),
+                    app.project_suggestions(space_input, project_input),
+                ),
+                2 => (
+                    activity_input.as_str(),
+                    app.activity_suggestions(project_input, activity_input),
+                ),
+                _ => ("", Vec::new()),
+            };
+            let show_dropdown = *focus <= 2
+                && !active_matches.is_empty()
+                && (!active_input.trim().is_empty() || suggestion_idx.is_some());
+            let extra_h = if show_dropdown {
+                dropdown_row_count(active_matches.len()) as u16
+            } else {
+                1
+            };
+            let popup = centered_rect(64, 15 + extra_h, area);
+            f.render_widget(Clear, popup);
+            let block = modal_block(" Log Missed Session ", theme);
+            let inner = block.inner(popup);
+            f.render_widget(block, popup);
+
+            let input_style = |active: bool| {
+                if active {
+                    Style::default()
+                        .fg(theme.fg)
+                        .bg(theme.highlight)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.fg)
+                }
+            };
+
+            let field_w = (inner.width as usize).saturating_sub(16).max(10);
+            let space_display = if space_input.is_empty() {
+                "(none — optional)".to_string()
+            } else {
+                visible_input_tail(space_input, field_w)
+            };
+            let proj_display = if project_input.is_empty() {
+                "(unassigned)".to_string()
+            } else {
+                visible_input_tail(project_input, field_w)
+            };
+            let act_display = if activity_input.is_empty() {
+                "(none)".to_string()
+            } else {
+                visible_input_tail(activity_input, field_w)
+            };
+            let notes_display = visible_input_tail(notes_input, field_w);
+
+            let mut lines = vec![Line::from(vec![
+                Span::styled(" Space    : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", space_display, if *focus == 0 { "_" } else { "" }),
+                    if *focus == 0 {
+                        input_style(true)
+                    } else if space_input.is_empty() {
+                        Style::default().fg(theme.muted)
+                    } else {
+                        Style::default().fg(theme.secondary)
+                    },
+                ),
+            ])];
+            if *focus == 0 {
+                if show_dropdown {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "            ",
+                        &active_matches,
+                        *suggestion_idx,
+                        field_w,
+                        theme,
+                        theme.secondary,
+                    );
+                } else if !active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "            type to filter or ↑↓ browse ({})",
+                            active_matches.len()
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                }
+            }
+
+            lines.push(Line::from(vec![
+                Span::styled(" Project  : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", proj_display, if *focus == 1 { "_" } else { "" }),
+                    input_style(*focus == 1),
+                ),
+            ]));
+            if *focus == 1 {
+                if show_dropdown {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "            ",
+                        &active_matches,
+                        *suggestion_idx,
+                        field_w,
+                        theme,
+                        theme.primary,
+                    );
+                } else if !active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "            type to filter or ↑↓ browse ({})",
+                            active_matches.len()
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                }
+            }
+
+            lines.push(Line::from(vec![
+                Span::styled(" Activity : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", act_display, if *focus == 2 { "_" } else { "" }),
+                    input_style(*focus == 2),
+                ),
+            ]));
+            if *focus == 2 {
+                if show_dropdown {
+                    push_dropdown_lines(
+                        &mut lines,
+                        "            ",
+                        &active_matches,
+                        *suggestion_idx,
+                        field_w,
+                        theme,
+                        theme.fg,
+                    );
+                } else if !active_matches.is_empty() {
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "            type to filter or ↑↓ browse ({})",
+                            active_matches.len()
+                        ),
+                        Style::default().fg(theme.muted),
+                    )));
+                }
+            }
+
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled(" Duration : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{}m ", duration_buf, if *focus == 3 { "_" } else { "" }),
+                    input_style(*focus == 3),
+                ),
+                Span::styled("  (↑↓ ±5m)", Style::default().fg(theme.muted)),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled(" Start    : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", when_buf, if *focus == 4 { "_" } else { "" }),
+                    input_style(*focus == 4),
+                ),
+                Span::styled(
+                    "  (now, HH:MM, YYYY-MM-DD HH:MM)",
+                    Style::default().fg(theme.muted),
+                ),
+            ]));
+            lines.push(Line::from(vec![
+                Span::styled(" Notes    : ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!(" {}{} ", notes_display, if *focus == 5 { "_" } else { "" }),
+                    input_style(*focus == 5),
+                ),
+            ]));
+            lines.push(Line::raw(""));
+            lines.push(Line::from(Span::styled(
+                " Tab Next/Pick  ↑↓ Select  Enter Log  Esc Cancel",
+                Style::default().fg(theme.primary),
+            )));
+            f.render_widget(Paragraph::new(lines), inner);
+        }
         ModalState::SpaceEditor {
             original_name,
             name_buf,
@@ -535,7 +727,7 @@ fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
         Line::from("   n / s / Esc       Edit note / Skip phase / Stop"),
         Line::raw(""),
         Line::from(" Projects: ←→ panes · a Add · e Edit · Space Done · d×2 Del"),
-        Line::from(" History : ←→ Space · e/Enter Edit · u Unassigned · d×2 Del"),
+        Line::from(" History : ←→ Space · a Log · e/Enter Edit · u Unassigned · d×2 Del"),
         Line::from(" Stats   : ←→ Space [All, spaces] · r Cycle Range"),
         Line::from(" CLI     : tomatui guide --json  |  tomatui import --json"),
         Line::raw(""),

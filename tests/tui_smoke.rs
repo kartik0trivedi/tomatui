@@ -208,6 +208,14 @@ fn test_all_views_and_modals_render_without_panic() {
     assert!(app.pending_delete.is_none());
     assert_eq!(app.sessions.len(), initial_sessions - 1); // Deleted on second 'd'
 
+    // 10b. History 'a' logs a missed/retroactive session
+    let before_log = app.sessions.len();
+    app.on_key(key(KeyCode::Char('a')));
+    assert!(matches!(app.modal, ModalState::LogSession { .. }));
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(app.sessions.len(), before_log + 1);
+
     // 11. Settings row 10 & 11 respond to 'e' (universal Edit)
     app.on_key(key(KeyCode::Char(',')));
     app.settings_idx = 10;

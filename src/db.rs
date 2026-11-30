@@ -1053,6 +1053,41 @@ impl Database {
         Ok(())
     }
 
+    /// Logs a retroactive/manual completed (or partial) work session so missed focus blocks
+    /// are reflected in History, Stats, streaks, and iCalendar feeds.
+    pub fn log_manual_session(
+        &self,
+        duration_mins: u32,
+        started_at: DateTime<Utc>,
+        project_id: Option<&ProjectId>,
+        activity_id: Option<&ActivityId>,
+        status: SessionStatus,
+        notes: &str,
+    ) -> rusqlite::Result<SessionRecord> {
+        let mins = duration_mins.clamp(1, 480);
+        let actual_secs = mins.saturating_mul(60);
+        let ended_at = started_at + Duration::minutes(i64::from(mins));
+        let id = SessionId::new();
+        self.conn.execute(
+            "INSERT INTO sessions (id, project_id, activity_id, phase, status, planned_mins, actual_secs, started_at, ended_at, notes)
+             VALUES (?1, ?2, ?3, 'work', ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                project_id,
+                activity_id,
+                status.as_str(),
+                mins,
+                actual_secs,
+                started_at.to_rfc3339(),
+                ended_at.to_rfc3339(),
+                notes.trim(),
+            ],
+        )?;
+        Ok(self
+            .get_session_by_id(id.as_str())?
+            .expect("inserted manual session"))
+    }
+
     /// Recovers orphaned `in_progress` sessions left behind by an unclean exit or crash.
     /// Caps recovered duration at `planned_mins * 60`; marks >= 60s as `partial` and < 60s as `skipped`.
     pub fn recover_stale_sessions(&self) -> rusqlite::Result<usize> {
@@ -1549,6 +1584,38 @@ impl Database {
     }
 }
 
+/// Parses a flexible user start-time spec for manual session logging:
+/// - `""` or `"now"` -> ended just now (`Utc::now() - duration_mins`)
+/// - `"HH:MM"` -> today at local `HH:MM`
+/// - `"YYYY-MM-DD HH:MM"` -> local date & time
+/// - RFC 3339 timestamp -> parsed directly
+pub fn parse_manual_start_time(spec: &str, duration_mins: u32) -> Result<DateTime<Utc>, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("now") {
+        let mins = i64::from(duration_mins.clamp(1, 480));
+        return Ok(Utc::now() - Duration::minutes(mins));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    if let Ok(naive_dt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M") {
+        if let Some(local_dt) = naive_dt.and_local_timezone(Local).earliest() {
+            return Ok(local_dt.with_timezone(&Utc));
+        }
+    }
+    if let Ok(naive_t) = chrono::NaiveTime::parse_from_str(trimmed, "%H:%M") {
+        let today = Local::now().date_naive();
+        let naive_dt = today.and_time(naive_t);
+        if let Some(local_dt) = naive_dt.and_local_timezone(Local).earliest() {
+            return Ok(local_dt.with_timezone(&Utc));
+        }
+    }
+    Err(format!(
+        "Invalid time '{}'. Use 'now', 'HH:MM', 'YYYY-MM-DD HH:MM', or RFC 3339.",
+        trimmed
+    ))
+}
+
 fn compute_streaks(dates: &[NaiveDate], today: NaiveDate) -> (u32, u32) {
     if dates.is_empty() {
         return (0, 0);
@@ -1780,5 +1847,39 @@ mod tests {
 
         // Idempotent: second call recovers 0
         assert_eq!(db.recover_stale_sessions().unwrap(), 0);
+    }
+
+    #[test]
+    fn test_log_manual_session_and_parse_time() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db
+            .get_or_create_project_in_space("backend-api", Some("Work"), None)
+            .unwrap();
+        let start = parse_manual_start_time("now", 40).unwrap();
+        let rec = db
+            .log_manual_session(
+                40,
+                start,
+                Some(&proj.id),
+                None,
+                SessionStatus::Completed,
+                "Deep refactor",
+            )
+            .unwrap();
+        assert_eq!(rec.actual_mins(), 40);
+        assert_eq!(rec.status, SessionStatus::Completed);
+        assert_eq!(rec.space.as_deref(), Some("Work"));
+        assert_eq!(rec.notes, "Deep refactor");
+
+        let stats = db.get_stats(StatsRange::Today, None, Some("Work")).unwrap();
+        assert_eq!(stats.today_sessions, 1);
+        assert_eq!(stats.today_focus_mins, 40);
+
+        let ics = db.export_ics(&SessionFilter::default(), "tomatui").unwrap();
+        assert!(ics.replace("\r\n ", "").contains("Deep refactor"));
+
+        assert!(parse_manual_start_time("09:30", 25).is_ok());
+        assert!(parse_manual_start_time("2026-11-30 14:15", 25).is_ok());
+        assert!(parse_manual_start_time("not-a-time", 25).is_err());
     }
 }

@@ -1488,6 +1488,14 @@ impl App {
             1 => {
                 self.config.short_break_mins =
                     (self.config.short_break_mins as i32 + delta).clamp(1, 60) as u32;
+                if self.timer.status() == TimerStatus::Idle {
+                    let plan = SessionPlan::new(
+                        self.timer.plan.work_mins,
+                        self.config.short_break_mins,
+                        self.timer.plan.batches,
+                    );
+                    self.timer.set_plan(plan);
+                }
             }
             2 => {
                 self.config.long_break_mins =
@@ -1595,7 +1603,9 @@ impl App {
                     let w = work_buf
                         .parse::<u32>()
                         .unwrap_or(self.config.work_duration_mins);
-                    let b = break_buf.parse::<u32>().unwrap_or(5);
+                    let b = break_buf
+                        .parse::<u32>()
+                        .unwrap_or(self.config.short_break_mins);
                     let n = batches_buf.parse::<u32>().unwrap_or(1);
                     let plan = SessionPlan::new(w, b, n);
                     self.timer.set_plan(plan);

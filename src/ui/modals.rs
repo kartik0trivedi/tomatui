@@ -59,7 +59,10 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 Line::from(row),
                 Line::raw(""),
                 Line::from(Span::styled(
-                    " Defaults if blank: break 5m, batches 1",
+                    format!(
+                        " Defaults if blank: break {}m, batches 1",
+                        app.config.short_break_mins
+                    ),
                     Style::default().fg(theme.muted),
                 )),
                 Line::from(Span::styled(

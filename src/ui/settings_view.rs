@@ -29,10 +29,7 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let cfg = &app.config;
     let db_display = Database::display_short_path(app.db.path());
     let rows = [
-        (
-            "Default Focus Duration",
-            format!("{} min", cfg.work_duration_mins),
-        ),
+        ("Focus Duration", format!("{} min", cfg.work_duration_mins)),
         (
             "Short Break Duration",
             format!("{} min", cfg.short_break_mins),

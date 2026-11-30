@@ -14,10 +14,11 @@ A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed
 ## Features
 
 - **Minimalist TUI**: Bold geometric half-block numerals, smooth 8× sub-cell progress bar, mouse + keyboard navigation (`1–4` or `T/P/H/S` for tabs, `,` for Settings, `Esc` to return), and 18 built-in 24-bit RGB themes.
-- **Spaces → Projects → Activities → Editable Sessions**: Organize work with optional high-level Spaces (clients, teams, orgs), Projects, and Activities; filter Stats by Space (`←→`); start immediately (even unassigned), and edit any live or historical session later.
-- **Flexible Plans**: Quick presets (`25m × 1`, `25m × 2`, `50m × 2`) or manual 3-number entry (`t` → focus mins, break mins default `5`, batches default `1`).
-- **Quick-Launch CLI & Agent JSON Interface**: Launch batches directly from your shell (`tomatui backend-api --25 --2`) and let AI agents query or update sessions via structured `--json` output or direct SQLite reads.
-- **Zero-Asset Audio & Alerts**: Pure in-memory synthesized PCM16 chimes + native desktop notifications.
+- **Spaces → Projects → Activities → Editable Sessions**: Organize work with optional high-level Spaces (clients, teams, orgs), Projects, and Activities; live type-to-filter comboboxes in modals; filter History & Stats by Space (`←→`); start immediately (even unassigned), edit any live or historical session later, or log missed/retroactive sessions (`a` in History).
+- **Flexible Plans & Resilient Timer**: Quick presets (`25m × 1`, `25m × 2`, `50m × 2`) or manual 3-number entry (`t` → focus mins, break mins default `5`, batches default `1`), live ±5m adjustment (`+`/`-`), automatic last-context recall on startup, and crash recovery for interrupted sessions.
+- **Quick-Launch CLI, Live IPC & Agent JSON Interface**: Launch batches from your shell (`tomatui backend-api --25 --2`), inspect or control a running TUI via local Unix socket (`tomatui status`, `tomatui live pause|resume|skip|stop|switch`), generate shell completions (`tomatui completions`), and let AI agents query or update sessions via `--json`.
+- **Local Calendar Sync (iCalendar / ICS)**: Export `.ics` files (`tomatui export --format ics`) or enable the opt-in read-only `127.0.0.1` ICS subscription feed (`tomatui calendar serve` or `, Settings` → **Local Calendar Feed**) for Apple Calendar, Outlook, and Thunderbird — including per-Space feeds.
+- **Zero-Asset Audio & Terminal Alerts**: Pure in-memory synthesized PCM16 chimes, native desktop notifications, plus **OSC 0** live window titles and **OSC 9;4** native terminal progress bars.
 
 ## Installation
 
@@ -108,22 +109,47 @@ cat <<'EOF' | tomatui import --json
 }
 EOF
 
-# Sessions (inspect & edit post-hoc)
+# Live Timer Control (talks to a running TUI over local Unix socket)
+tomatui status --json
+tomatui live pause
+tomatui live resume
+tomatui live skip
+tomatui live switch --space Work --project backend-api --activity "Auth endpoints"
+
+# Sessions (inspect, log retroactively, & edit post-hoc)
 tomatui sessions list --space Work --json
 tomatui sessions list --unassigned --json
+tomatui sessions add --project backend-api --activity "API schema" --mins 25 --at "09:00" --json
 tomatui sessions edit <ID_PREFIX> --project backend-api --activity "API schema" --notes "Done" --json
 
-# Analytics & Export
+# Analytics, Calendar & Export
 tomatui stats --range week --space Work --json
 tomatui export --format csv --space Work
+tomatui export --format ics --space Work > work-focus.ics
+tomatui calendar url
+tomatui calendar serve
 tomatui db-path
+
+# Shell Completions (zsh, bash, fish, elvish, powershell)
+tomatui completions zsh > ~/.zfunc/_tomatui
 ```
+
+## Local Calendar Feed (Apple Calendar / Outlook / Thunderbird)
+
+`tomatui` includes an **opt-in**, read-only `127.0.0.1` iCalendar (`.ics`) feed so your completed focus sessions appear automatically in local calendar apps without leaving your machine:
+
+1. Enable **Local Calendar Feed** in `, Settings` (press `e` on that row to change the port from `17420`), or run `tomatui calendar serve` as a foreground/background service.
+2. Run `tomatui calendar url` to view your local subscription URLs:
+   - All sessions: `http://127.0.0.1:17420/tomatui.ics`
+   - Per-Space feed: `http://127.0.0.1:17420/space/<Space>.ics`
+3. In **Apple Calendar**, go to **File → New Calendar Subscription…** and paste the URL (or use **Subscribe to Calendar** in Thunderbird / Outlook).
 
 ## Recommended Terminal Setup (Floating & Transparent)
 
 For the best experience, run `tomatui` in a terminal emulator that supports **always-on-top / floating windows** and **background transparency** (such as [Ghostty](https://ghostty.org), [iTerm2](https://iterm2.com), [WezTerm](https://wezfurlong.org/wezterm/), [Kitty](https://sw.kovidgoyal.net/kitty/), or [Alacritty](https://alacritty.org)). This lets `tomatui` sit quietly in a corner of your screen as a lightweight floating Pomodoro widget while you work in other apps.
 
 - `tomatui` inherits your terminal's transparency by default (**`, Settings` → Transparent Background: On**).
+- Terminals supporting **OSC 0** and **OSC 9;4** (Ghostty, iTerm2, WezTerm, Windows Terminal) automatically display the live countdown in the window/tab title and a native progress bar.
 - Example Ghostty config (`~/.config/ghostty/config`):
   ```ini
   background-opacity = 0.85

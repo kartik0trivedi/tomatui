@@ -4,16 +4,19 @@
 
 `tomatui` is designed to be safe, local-first, and easy to audit:
 
-- **100% Offline & Zero Telemetry**: `tomatui` makes zero network requests at runtime and contains no HTTP client, analytics, or telemetry dependencies.
+- **100% Offline & Zero Telemetry**: `tomatui` makes zero outbound network requests at runtime and contains no HTTP client, analytics, or telemetry dependencies.
 - **Local-Only Data**: All projects, activities, sessions, and settings are stored exclusively in a local SQLite database on your machine. You can inspect its location (`tomatui db-path`), relocate it in Settings, export it (`tomatui export`), or delete it at any time.
 - **Memory Safety**: `unsafe_code = "forbid"` is enforced at the crate level in `Cargo.toml`.
-- **Agent Access**: AI agents interact with `tomatui` strictly through explicit local CLI commands (`--json`) or your local SQLite file — no open network ports, daemons, or remote servers.
+- **Local-Only Agent & Calendar Interfaces**:
+  - **CLI & IPC**: AI agents and scripts interact with `tomatui` through explicit local CLI commands (`--json`), your local SQLite file, or a local Unix domain socket for live timer control (`tomatui status`, `tomatui live ...`). No remote servers or public network interfaces are ever opened.
+  - **Opt-In Local iCalendar (ICS) Feed**: Disabled by default. When explicitly enabled in `, Settings` → **Local Calendar Feed** or via `tomatui calendar serve`, it binds strictly to loopback (`127.0.0.1`, never `0.0.0.0`) and serves read-only `.ics` calendar feeds to local calendar apps.
 
 ## Supported Versions
 
 | Version | Supported |
 | :--- | :---: |
-| `0.1.x` | Yes |
+| `0.3.x` | Yes |
+| `< 0.3.0` | No |
 
 ## Reporting a Vulnerability
 

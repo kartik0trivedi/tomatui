@@ -18,6 +18,7 @@ pub struct IcsServerHandle {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
     pub port: u16,
+    pub db_path: PathBuf,
 }
 
 impl IcsServerHandle {
@@ -26,15 +27,17 @@ impl IcsServerHandle {
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let bg_path = db_path.clone();
 
         let join = thread::spawn(move || {
-            serve_loop(listener, &db_path, &stop_bg);
+            serve_loop(listener, &bg_path, &stop_bg);
         });
 
         Ok(Self {
             stop,
             join: Some(join),
             port,
+            db_path,
         })
     }
 }

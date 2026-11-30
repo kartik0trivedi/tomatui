@@ -106,11 +106,11 @@ fn run_loop(
     let mut ics_server: Option<IcsServerHandle> = None;
 
     loop {
-        // Keep the optional 127.0.0.1 iCalendar feed synced with Settings
+        // Keep the optional 127.0.0.1 iCalendar feed synced with Settings & DB path
         if app.config.calendar_feed_enabled {
-            let need_start = ics_server
-                .as_ref()
-                .is_none_or(|s| s.port != app.config.calendar_feed_port);
+            let need_start = ics_server.as_ref().is_none_or(|s| {
+                s.port != app.config.calendar_feed_port || s.db_path != app.db.path()
+            });
             if need_start {
                 ics_server = None;
                 match IcsServerHandle::start(

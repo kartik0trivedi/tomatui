@@ -1239,10 +1239,17 @@ EOF
 *(Also accepts a top-level JSON array of project objects using `"name"` or `"project"`.)*
 
 ## Sessions, Stats & Export
+- `tomatui sessions add --mins <N> [--space <S>] [--project <P>] [--activity <A>] [--at now|HH:MM] [--notes <TEXT>] --json`
 - `tomatui sessions list [--space <SPACE>] [--project <PROJECT>] [--unassigned] --json`
 - `tomatui sessions edit <ID_PREFIX> [--project <P>] [--activity <A>] [--status completed|partial|skipped] [--notes <TEXT>] --json`
 - `tomatui stats [--range today|week|month|year|all] [--space <SPACE>] [--project <PROJECT>] --json`
-- `tomatui export --format json|csv [--space <SPACE>] [--project <PROJECT>]`
+- `tomatui export --format json|csv|ics [--space <SPACE>] [--project <PROJECT>]`
+
+## Offline Calendar, Live Control & Completions
+- `tomatui calendar url [--json]` (local `127.0.0.1` ICS subscription URLs)
+- `tomatui calendar serve [--port 17420]` (standalone read-only ICS server)
+- `tomatui status --json` / `tomatui live pause|resume|toggle|skip|stop|switch --json`
+- `tomatui completions <bash|zsh|fish|elvish|powershell>`
 - `tomatui guide --json` (machine-readable JSON version of this guide)
 "#,
         version = env!("CARGO_PKG_VERSION"),

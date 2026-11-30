@@ -182,7 +182,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             } else {
                 1
             };
-            let popup = centered_rect(64, 15 + extra_h, area);
+            let popup = centered_rect(68, 15 + extra_h, area);
             f.render_widget(Clear, popup);
             let block = modal_block(" Log Missed Session ", theme);
             let inner = block.inner(popup);

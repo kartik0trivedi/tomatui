@@ -826,6 +826,7 @@ impl App {
                         }
                     } else if hit(self.click_targets.active_pause_btn) {
                         self.timer.toggle_pause();
+                        self.ensure_active_work_session();
                     } else if hit(self.click_targets.active_stop_btn) {
                         self.stop_active_session();
                     }
@@ -1022,21 +1023,7 @@ impl App {
             match key.code {
                 KeyCode::Char(' ') => {
                     self.timer.toggle_pause();
-                    // If resuming into a Work phase that had no DB row yet
-                    if self.timer.status() == TimerStatus::Running
-                        && self.timer.phase == PomodoroPhase::Work
-                        && self.active_session_id.is_none()
-                    {
-                        if let Ok(rec) = self.db.start_session(
-                            PomodoroPhase::Work,
-                            self.timer.plan.work_mins,
-                            self.active_project.as_ref().map(|p| &p.id),
-                            self.active_activity.as_ref().map(|a| &a.id),
-                            &self.active_note,
-                        ) {
-                            self.active_session_id = Some(rec.id);
-                        }
-                    }
+                    self.ensure_active_work_session();
                 }
                 KeyCode::Char('s') => {
                     let (_, spent, batch_done) = self.timer.skip(&self.config);
@@ -1252,6 +1239,15 @@ impl App {
                         if self.pending_delete.as_ref() == Some(&target) {
                             self.pending_delete = None;
                             let _ = self.db.delete_space(&sp);
+                            if let Some(ref mut ap) = self.active_project {
+                                if ap
+                                    .space
+                                    .as_deref()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(&sp))
+                                {
+                                    ap.space = None;
+                                }
+                            }
                             self.selected_space_idx = 0;
                             self.set_status(format!("Removed space: {}", sp));
                             self.refresh_data();
@@ -1272,6 +1268,11 @@ impl App {
                         if self.pending_delete.as_ref() == Some(&target) {
                             self.pending_delete = None;
                             let _ = self.db.set_project_archived(id.as_str(), true);
+                            if self.active_project.as_ref().is_some_and(|p| p.id == id) {
+                                self.active_project = None;
+                                self.active_activity = None;
+                                self.persist_last_context();
+                            }
                             self.set_status(format!("Archived project: {}", name));
                             self.refresh_data();
                         } else {
@@ -1291,6 +1292,10 @@ impl App {
                         if self.pending_delete.as_ref() == Some(&target) {
                             self.pending_delete = None;
                             let _ = self.db.delete_activity(id.as_str());
+                            if self.active_activity.as_ref().is_some_and(|a| a.id == id) {
+                                self.active_activity = None;
+                                self.persist_last_context();
+                            }
                             self.set_status(format!("Deleted activity: {}", name));
                             self.refresh_data();
                         } else {

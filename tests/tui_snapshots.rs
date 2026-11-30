@@ -258,3 +258,39 @@ fn test_combobox_type_to_filter_and_arrow_select_in_context_picker_and_item_edit
         .unwrap();
     assert_eq!(created.space.as_deref(), Some("School"));
 }
+
+#[test]
+fn test_audit_regressions_log_session_fit_and_delete_clears_active_context() {
+    let mut app = build_seeded_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+    // 1. LogSession ('a' in History) renders full Start format hint without clipping at 80x24
+    app.on_key(key(KeyCode::Char('3')));
+    app.on_key(key(KeyCode::Char('a')));
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let log_frame = buffer_to_lines(&terminal).join("\n");
+    assert!(
+        log_frame.contains("(now, HH:MM, YYYY-MM-DD HH:MM)"),
+        "LogSession Start hint clipped at 80x24:\n{log_frame}"
+    );
+    app.on_key(key(KeyCode::Esc));
+
+    // 2. Deleting the currently active activity clears app.active_activity
+    assert_eq!(
+        app.active_activity.as_ref().map(|a| a.name.as_str()),
+        Some("API schema")
+    );
+    app.on_key(key(KeyCode::Char('2'))); // Projects tab
+    app.on_key(key(KeyCode::Right)); // Projects pane (0="thesis" under School, 1="backend-api" under Work)
+    app.on_key(key(KeyCode::Down)); // Select "backend-api"
+    app.on_key(key(KeyCode::Right)); // Activities pane -> "API schema" is selected
+    app.on_key(key(KeyCode::Char('d'))); // confirm prompt
+    app.on_key(key(KeyCode::Char('d'))); // execute delete
+    assert!(app.active_activity.is_none());
+
+    // 3. Archiving the currently active project clears app.active_project
+    app.on_key(key(KeyCode::Left)); // Projects pane
+    app.on_key(key(KeyCode::Char('d')));
+    app.on_key(key(KeyCode::Char('d')));
+    assert!(app.active_project.is_none());
+}

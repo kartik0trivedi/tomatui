@@ -543,6 +543,59 @@ impl Database {
         Ok(())
     }
 
+    pub fn save_last_context(
+        &self,
+        project_id: Option<&ProjectId>,
+        activity_id: Option<&ActivityId>,
+    ) -> rusqlite::Result<()> {
+        let payload = serde_json::json!({
+            "project_id": project_id,
+            "activity_id": activity_id,
+        });
+        let json = payload.to_string();
+        self.conn.execute(
+            "INSERT INTO app_config (key, value) VALUES ('last_context', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    /// Restores the last used active project and open activity (ignoring archived projects
+    /// or completed activities so startup stays clean).
+    pub fn load_last_context(&self) -> (Option<Project>, Option<Activity>) {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM app_config WHERE key = 'last_context'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some(json) = raw else {
+            return (None, None);
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&json) else {
+            return (None, None);
+        };
+        let proj = val
+            .get("project_id")
+            .and_then(|v| v.as_str())
+            .and_then(|pid| self.find_project_by_name_or_id(pid).ok().flatten())
+            .filter(|p| !p.archived);
+        let act = match (&proj, val.get("activity_id").and_then(|v| v.as_str())) {
+            (Some(p), Some(aid)) => self
+                .get_activity_by_id(aid)
+                .ok()
+                .flatten()
+                .filter(|a| a.project_id == p.id && !a.completed),
+            _ => None,
+        };
+        (proj, act)
+    }
+
     // --- Projects & Spaces ---
 
     pub fn get_or_create_project(
@@ -1605,5 +1658,35 @@ mod tests {
         assert_eq!(rerun.projects_processed, 2);
         assert_eq!(db.list_projects(false).unwrap().len(), 2);
         assert_eq!(db.list_activities(None, true).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn test_save_and_load_last_context_skips_completed_activity() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.load_last_context().0.is_none());
+
+        let proj = db
+            .get_or_create_project_in_space("backend-api", Some("Work"), None)
+            .unwrap();
+        let act = db
+            .get_or_create_activity(&proj.id, "API schema", 2)
+            .unwrap();
+
+        db.save_last_context(Some(&proj.id), Some(&act.id)).unwrap();
+        let (loaded_p, loaded_a) = db.load_last_context();
+        assert_eq!(loaded_p.as_ref().map(|p| &p.id), Some(&proj.id));
+        assert_eq!(loaded_a.as_ref().map(|a| &a.id), Some(&act.id));
+
+        // Once the activity is marked completed, startup restores the project only
+        db.toggle_activity_completed(act.id.as_str()).unwrap();
+        let (loaded_p2, loaded_a2) = db.load_last_context();
+        assert_eq!(loaded_p2.as_ref().map(|p| &p.id), Some(&proj.id));
+        assert!(loaded_a2.is_none());
+
+        // Once the project is archived, startup falls back to unassigned
+        db.set_project_archived(proj.id.as_str(), true).unwrap();
+        let (loaded_p3, loaded_a3) = db.load_last_context();
+        assert!(loaded_p3.is_none());
+        assert!(loaded_a3.is_none());
     }
 }

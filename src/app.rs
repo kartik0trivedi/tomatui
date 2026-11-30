@@ -162,13 +162,18 @@ impl App {
         let plan = SessionPlan::new(work_mins, break_mins, batches);
         let timer = PomodoroTimer::with_plan(plan);
 
-        let active_project = launch.project.as_deref().and_then(|name| {
-            db.get_or_create_project_in_space(name, launch.space.as_deref(), None)
-                .ok()
-        });
-        let active_activity = match (&active_project, launch.activity.as_deref()) {
-            (Some(proj), Some(act_name)) => db.get_or_create_activity(&proj.id, act_name, 1).ok(),
-            _ => None,
+        let (active_project, active_activity) = if let Some(name) = launch.project.as_deref() {
+            let proj = db
+                .get_or_create_project_in_space(name, launch.space.as_deref(), None)
+                .ok();
+            let act = match (&proj, launch.activity.as_deref()) {
+                (Some(p), Some(act_name)) => db.get_or_create_activity(&p.id, act_name, 1).ok(),
+                _ => None,
+            };
+            let _ = db.save_last_context(proj.as_ref().map(|p| &p.id), act.as_ref().map(|a| &a.id));
+            (proj, act)
+        } else {
+            db.load_last_context()
         };
 
         let stats_report = db
@@ -325,6 +330,13 @@ impl App {
         }
     }
 
+    pub fn persist_last_context(&self) {
+        let _ = self.db.save_last_context(
+            self.active_project.as_ref().map(|p| &p.id),
+            self.active_activity.as_ref().map(|a| &a.id),
+        );
+    }
+
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_message = Some(msg.into());
         self.status_ticks = 80; // ~8 seconds at 100ms ticks
@@ -451,6 +463,7 @@ impl App {
                 };
                 self.active_project = resolved_proj.clone();
                 self.active_activity = resolved_act.clone();
+                self.persist_last_context();
                 if let Some(ref sid) = self.active_session_id {
                     let _ = self.db.edit_session(
                         sid.as_str(),
@@ -1190,6 +1203,7 @@ impl App {
                     };
                     self.active_tab = ActiveTab::Timer;
                     self.opening_focus = 2;
+                    self.persist_last_context();
                     self.set_status(format!("Selected: {}", self.active_context_label()));
                 }
             }
@@ -2051,6 +2065,7 @@ impl App {
                             self.active_project = resolved_proj.clone();
                             self.active_activity = resolved_act.clone();
                             self.opening_focus = 2;
+                            self.persist_last_context();
                             if let Some(ref sid) = self.active_session_id {
                                 let _ = self.db.edit_session(
                                     sid.as_str(),

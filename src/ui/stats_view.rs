@@ -119,26 +119,32 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         ])
         .split(rows[3]);
 
-    // Left: 7-day BarChart
-    let chart_data: Vec<(&str, u64)> = r
-        .last_7_days
+    // Left: Recent daily BarChart — always keep the latest days visible on narrower terminals
+    let left_v = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(5)])
+        .split(body[0]);
+    const BAR_WIDTH: u16 = 6;
+    const BAR_GAP: u16 = 1;
+    let max_bars =
+        ((left_v[1].width as usize) + (BAR_GAP as usize)) / ((BAR_WIDTH + BAR_GAP) as usize);
+    let max_bars = max_bars.max(1);
+    let visible_start = r.last_7_days.len().saturating_sub(max_bars);
+    let visible_days = &r.last_7_days[visible_start..];
+    let chart_data: Vec<(&str, u64)> = visible_days
         .iter()
         .map(|b| (b.label.as_str(), b.focus_mins as u64))
         .collect();
     let chart = BarChart::default()
         .data(&chart_data)
-        .bar_width(6)
-        .bar_gap(1)
+        .bar_width(BAR_WIDTH)
+        .bar_gap(BAR_GAP)
         .bar_style(Style::default().fg(theme.primary))
         .value_style(Style::default().fg(theme.fg))
         .label_style(Style::default().fg(theme.muted));
-    let left_v = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(5)])
-        .split(body[0]);
     f.render_widget(
         Paragraph::new(Span::styled(
-            "Last 7 Days (minutes)",
+            format!("Last {} Days (minutes)", visible_days.len()),
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         )),
         left_v[0],

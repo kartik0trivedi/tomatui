@@ -133,7 +133,7 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
         for (tab_key, expected_tab, expected_text) in [
             ('2', ActiveTab::Projects, "Spaces (2)"),
             ('3', ActiveTab::History, "Space"),
-            ('4', ActiveTab::Stats, "Last 7 Days"),
+            ('4', ActiveTab::Stats, "Days (minutes)"),
             (',', ActiveTab::Settings, "Data Location (SQLite)"),
         ] {
             app.on_key(key(KeyCode::Char(tab_key)));
@@ -144,6 +144,15 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
                 view.contains(expected_text),
                 "Expected '{expected_text}' on {expected_tab:?} at {width}x{height}"
             );
+            if expected_tab == ActiveTab::Stats {
+                if let Some(today_bucket) = app.stats_view_report.last_7_days.last() {
+                    assert!(
+                        view.contains(&today_bucket.label),
+                        "Expected latest day '{}' to remain visible on Stats at {width}x{height}:\n{view}",
+                        today_bucket.label
+                    );
+                }
+            }
             if expected_tab == ActiveTab::Settings {
                 let ver = format!("tomatui v{}", env!("CARGO_PKG_VERSION"));
                 assert!(

@@ -25,17 +25,28 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             f.render_widget(block, popup);
 
             let field = |label: &str, val: &str, active: bool| {
-                let style = if active {
+                let selected = active && app.modal_field_selected && !val.is_empty();
+                let style = if selected {
                     Style::default()
                         .fg(theme.button_fg())
                         .bg(theme.primary)
                         .add_modifier(Modifier::BOLD)
+                } else if active {
+                    Style::default()
+                        .fg(theme.fg)
+                        .bg(theme.highlight)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(theme.fg).bg(theme.highlight)
                 };
+                let shown = if active && !selected {
+                    format!("{}_", val)
+                } else {
+                    val.to_string()
+                };
                 vec![
                     Span::styled(label.to_string(), Style::default().fg(theme.muted)),
-                    Span::styled(format!(" {:<4} ", val), style),
+                    Span::styled(format!(" {:<4} ", shown), style),
                     Span::raw("  "),
                 ]
             };
@@ -129,15 +140,24 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let block = modal_block(" Calendar Feed Port (127.0.0.1) ", theme);
             let inner = block.inner(popup);
             f.render_widget(block, popup);
+            let selected = app.modal_field_selected && !buf.is_empty();
+            let port_style = if selected {
+                Style::default()
+                    .fg(theme.button_fg())
+                    .bg(theme.primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.highlight)
+                    .add_modifier(Modifier::BOLD)
+            };
             let lines = vec![
                 Line::from(vec![
                     Span::styled(" Port : ", Style::default().fg(theme.muted)),
                     Span::styled(
-                        format!(" {}_ ", buf),
-                        Style::default()
-                            .fg(theme.fg)
-                            .bg(theme.highlight)
-                            .add_modifier(Modifier::BOLD),
+                        format!(" {}{} ", buf, if selected { "" } else { "_" }),
+                        port_style,
                     ),
                 ]),
                 Line::from(Span::styled(
@@ -188,8 +208,13 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let inner = block.inner(popup);
             f.render_widget(block, popup);
 
-            let input_style = |active: bool| {
-                if active {
+            let input_style = |active: bool, selected: bool| {
+                if active && selected {
+                    Style::default()
+                        .fg(theme.button_fg())
+                        .bg(theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else if active {
                     Style::default()
                         .fg(theme.fg)
                         .bg(theme.highlight)
@@ -198,6 +223,18 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     Style::default().fg(theme.fg)
                 }
             };
+            let cursor_for = |active: bool, selected: bool| {
+                if active && !selected {
+                    "_"
+                } else {
+                    ""
+                }
+            };
+            let sel_0 = *focus == 0 && app.modal_field_selected && !space_input.is_empty();
+            let sel_1 = *focus == 1 && app.modal_field_selected && !project_input.is_empty();
+            let sel_2 = *focus == 2 && app.modal_field_selected && !activity_input.is_empty();
+            let sel_3 = *focus == 3 && app.modal_field_selected && !duration_buf.is_empty();
+            let sel_4 = *focus == 4 && app.modal_field_selected && !when_buf.is_empty();
 
             let field_w = (inner.width as usize).saturating_sub(16).max(10);
             let space_display = if space_input.is_empty() {
@@ -220,9 +257,9 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let mut lines = vec![Line::from(vec![
                 Span::styled(" Space    : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", space_display, if *focus == 0 { "_" } else { "" }),
+                    format!(" {}{} ", space_display, cursor_for(*focus == 0, sel_0)),
                     if *focus == 0 {
-                        input_style(true)
+                        input_style(true, sel_0)
                     } else if space_input.is_empty() {
                         Style::default().fg(theme.muted)
                     } else {
@@ -255,8 +292,8 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled(" Project  : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", proj_display, if *focus == 1 { "_" } else { "" }),
-                    input_style(*focus == 1),
+                    format!(" {}{} ", proj_display, cursor_for(*focus == 1, sel_1)),
+                    input_style(*focus == 1, sel_1),
                 ),
             ]));
             if *focus == 1 {
@@ -284,8 +321,8 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled(" Activity : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", act_display, if *focus == 2 { "_" } else { "" }),
-                    input_style(*focus == 2),
+                    format!(" {}{} ", act_display, cursor_for(*focus == 2, sel_2)),
+                    input_style(*focus == 2, sel_2),
                 ),
             ]));
             if *focus == 2 {
@@ -314,16 +351,16 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled(" Duration : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{}m ", duration_buf, if *focus == 3 { "_" } else { "" }),
-                    input_style(*focus == 3),
+                    format!(" {}{}m ", duration_buf, cursor_for(*focus == 3, sel_3)),
+                    input_style(*focus == 3, sel_3),
                 ),
                 Span::styled("  (↑↓ ±5m)", Style::default().fg(theme.muted)),
             ]));
             lines.push(Line::from(vec![
                 Span::styled(" Start    : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", when_buf, if *focus == 4 { "_" } else { "" }),
-                    input_style(*focus == 4),
+                    format!(" {}{} ", when_buf, cursor_for(*focus == 4, sel_4)),
+                    input_style(*focus == 4, sel_4),
                 ),
                 Span::styled(
                     "  (now, HH:MM, YYYY-MM-DD HH:MM)",
@@ -334,7 +371,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 Span::styled(" Notes    : ", Style::default().fg(theme.muted)),
                 Span::styled(
                     format!(" {}{} ", notes_display, if *focus == 5 { "_" } else { "" }),
-                    input_style(*focus == 5),
+                    input_style(*focus == 5, false),
                 ),
             ]));
             lines.push(Line::raw(""));
@@ -435,13 +472,26 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 ),
             ])];
             if *is_activity {
+                let est_sel = *focus == 1 && app.modal_field_selected && !est_buf.is_empty();
                 lines.push(Line::raw(""));
                 lines.push(Line::from(vec![
                     Span::styled(" Est. Pomodoros: ", Style::default().fg(theme.muted)),
                     Span::styled(
-                        format!(" {} ", est_buf),
-                        if *focus == 1 {
-                            Style::default().fg(theme.button_fg()).bg(theme.primary)
+                        format!(
+                            " {}{} ",
+                            est_buf,
+                            if *focus == 1 && !est_sel { "_" } else { "" }
+                        ),
+                        if est_sel {
+                            Style::default()
+                                .fg(theme.button_fg())
+                                .bg(theme.primary)
+                                .add_modifier(Modifier::BOLD)
+                        } else if *focus == 1 {
+                            Style::default()
+                                .fg(theme.fg)
+                                .bg(theme.highlight)
+                                .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(theme.fg).bg(theme.highlight)
                         },
@@ -452,6 +502,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     Style::default().fg(theme.muted),
                 )));
             } else {
+                let space_sel = *focus == 1 && app.modal_field_selected && !space_buf.is_empty();
                 let space_vis = if space_buf.is_empty() {
                     "(optional — e.g. Work, School)".to_string()
                 } else {
@@ -461,9 +512,21 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 lines.push(Line::from(vec![
                     Span::styled(" Space : ", Style::default().fg(theme.muted)),
                     Span::styled(
-                        format!(" {}{} ", space_vis, if *focus == 1 { "_" } else { "" }),
-                        if *focus == 1 {
-                            Style::default().fg(theme.fg).bg(theme.highlight)
+                        format!(
+                            " {}{} ",
+                            space_vis,
+                            if *focus == 1 && !space_sel { "_" } else { "" }
+                        ),
+                        if space_sel {
+                            Style::default()
+                                .fg(theme.button_fg())
+                                .bg(theme.primary)
+                                .add_modifier(Modifier::BOLD)
+                        } else if *focus == 1 {
+                            Style::default()
+                                .fg(theme.fg)
+                                .bg(theme.highlight)
+                                .add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(if space_buf.is_empty() {
                                 theme.muted
@@ -543,8 +606,13 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let inner = block.inner(popup);
             f.render_widget(block, popup);
 
-            let input_style = |active: bool| {
-                if active {
+            let input_style = |active: bool, selected: bool| {
+                if active && selected {
+                    Style::default()
+                        .fg(theme.button_fg())
+                        .bg(theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else if active {
                     Style::default()
                         .fg(theme.fg)
                         .bg(theme.highlight)
@@ -553,6 +621,16 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     Style::default().fg(theme.fg)
                 }
             };
+            let cursor_for = |active: bool, selected: bool| {
+                if active && !selected {
+                    "_"
+                } else {
+                    ""
+                }
+            };
+            let sel_0 = *focus == 0 && app.modal_field_selected && !space_input.is_empty();
+            let sel_1 = *focus == 1 && app.modal_field_selected && !project_input.is_empty();
+            let sel_2 = *focus == 2 && app.modal_field_selected && !activity_input.is_empty();
 
             let field_w = (inner.width as usize).saturating_sub(16).max(10);
             let space_display = if space_input.is_empty() {
@@ -575,9 +653,9 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let mut lines = vec![Line::from(vec![
                 Span::styled(" Space    : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", space_display, if *focus == 0 { "_" } else { "" }),
+                    format!(" {}{} ", space_display, cursor_for(*focus == 0, sel_0)),
                     if *focus == 0 {
-                        input_style(true)
+                        input_style(true, sel_0)
                     } else if space_input.is_empty() {
                         Style::default().fg(theme.muted)
                     } else {
@@ -616,8 +694,8 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled(" Project  : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", proj_display, if *focus == 1 { "_" } else { "" }),
-                    input_style(*focus == 1),
+                    format!(" {}{} ", proj_display, cursor_for(*focus == 1, sel_1)),
+                    input_style(*focus == 1, sel_1),
                 ),
             ]));
             if *focus == 1 {
@@ -651,8 +729,8 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             lines.push(Line::from(vec![
                 Span::styled(" Activity : ", Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!(" {}{} ", act_display, if *focus == 2 { "_" } else { "" }),
-                    input_style(*focus == 2),
+                    format!(" {}{} ", act_display, cursor_for(*focus == 2, sel_2)),
+                    input_style(*focus == 2, sel_2),
                 ),
             ]));
             if *focus == 2 {
@@ -688,7 +766,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     Span::styled(" Status   : ", Style::default().fg(theme.muted)),
                     Span::styled(
                         format!(" ◀ {} ▶ ", status.as_str()),
-                        input_style(*focus == 3),
+                        input_style(*focus == 3, false),
                     ),
                 ]));
                 lines.push(Line::raw(""));
@@ -696,7 +774,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     Span::styled(" Notes    : ", Style::default().fg(theme.muted)),
                     Span::styled(
                         format!(" {}{} ", notes_display, if *focus == 4 { "_" } else { "" }),
-                        input_style(*focus == 4),
+                        input_style(*focus == 4, false),
                     ),
                 ]));
             }

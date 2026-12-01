@@ -178,6 +178,15 @@ mod tests {
             started_at: "2026-11-30T14:00:00Z".to_string(),
             ended_at: Some("2026-11-30T14:25:00Z".to_string()),
             notes: "Line 1\nLine 2".to_string(),
+            source: "tui".to_string(),
+            tz_offset_mins: Some(-300),
+            batch_id: None,
+            batch_index: Some(1),
+            batch_total: Some(1),
+            pause_count: 0,
+            paused_secs: 0,
+            adjusted_secs: 0,
+            context_switches: 0,
         };
         let rest = SessionRecord {
             id: SessionId::from("abc12345-0000-0000-0000-000000000002"),

@@ -76,6 +76,7 @@ pub struct Activity {
     pub estimated_pomodoros: u32,
     pub completed: bool,
     pub created_at: String,
+    pub completed_at: Option<String>,
     pub pomodoros_spent: u32,
     pub total_focus_mins: u32,
 }
@@ -95,6 +96,177 @@ pub struct SessionRecord {
     pub started_at: String,
     pub ended_at: Option<String>,
     pub notes: String,
+    pub source: String,
+    pub tz_offset_mins: Option<i32>,
+    pub batch_id: Option<String>,
+    pub batch_index: Option<u32>,
+    pub batch_total: Option<u32>,
+    pub pause_count: u32,
+    pub paused_secs: u32,
+    pub adjusted_secs: i32,
+    pub context_switches: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionStartMeta {
+    pub source: String,
+    pub batch_id: Option<String>,
+    pub batch_index: Option<u32>,
+    pub batch_total: Option<u32>,
+}
+
+impl Default for SessionStartMeta {
+    fn default() -> Self {
+        Self {
+            source: "tui".to_string(),
+            batch_id: None,
+            batch_index: None,
+            batch_total: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SessionFinishMeta {
+    pub pause_count: u32,
+    pub paused_secs: u32,
+    pub adjusted_secs: i32,
+    pub context_switches: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventRecord {
+    pub id: i64,
+    pub session_id: Option<SessionId>,
+    pub event_type: String,
+    pub delta_secs: Option<i64>,
+    pub tz_offset_mins: Option<i32>,
+    pub metadata: Option<serde_json::Value>,
+    pub occurred_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EventFilter {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub event_type: Option<String>,
+    pub session_prefix: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub fn local_tz_offset_mins() -> i32 {
+    Local::now().offset().local_minus_utc() / 60
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalEnv {
+    pub terminal: String,
+    pub term_program: Option<String>,
+    pub bundle_id: Option<String>,
+    pub multiplexer: Option<String>,
+    pub ssh: bool,
+}
+
+/// Detects the host terminal / IDE from standard inherited environment variables
+/// (zero permissions, zero external deps, ~1 µs).
+pub fn detect_terminal_env() -> TerminalEnv {
+    let env_opt = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    resolve_terminal_env(
+        env_opt("__CFBundleIdentifier"),
+        env_opt("TERM_PROGRAM"),
+        env_opt("KITTY_WINDOW_ID").is_some(),
+        env_opt("ALACRITTY_WINDOW_ID").is_some() || env_opt("ALACRITTY_LOG").is_some(),
+        env_opt("WT_SESSION").is_some(),
+        env_opt("TMUX").is_some(),
+        env_opt("ZELLIJ").is_some(),
+        env_opt("SSH_CONNECTION").is_some() || env_opt("SSH_TTY").is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_terminal_env(
+    bundle_id: Option<String>,
+    term_program: Option<String>,
+    has_kitty: bool,
+    has_alacritty: bool,
+    has_wt: bool,
+    has_tmux: bool,
+    has_zellij: bool,
+    ssh: bool,
+) -> TerminalEnv {
+    let from_bundle = bundle_id.as_deref().and_then(|b| {
+        let lower = b.to_ascii_lowercase();
+        if lower.contains("ghostty") {
+            Some("Ghostty")
+        } else if lower == "com.apple.terminal" {
+            Some("Apple Terminal")
+        } else if lower.contains("iterm2") {
+            Some("iTerm2")
+        } else if lower.contains("wezterm") {
+            Some("WezTerm")
+        } else if lower.contains("kitty") {
+            Some("Kitty")
+        } else if lower.contains("alacritty") {
+            Some("Alacritty")
+        } else if lower.contains("vscodium") {
+            Some("VSCodium")
+        } else if lower.contains("antigravity") {
+            Some("Antigravity")
+        } else if lower.contains("cursor") || lower.contains("todesktop") {
+            Some("Cursor")
+        } else if lower.contains("com.microsoft.vscode") {
+            Some("VS Code")
+        } else if lower.contains("warp") {
+            Some("Warp")
+        } else if lower.contains("zed") {
+            Some("Zed")
+        } else {
+            None
+        }
+    });
+
+    let terminal = if let Some(name) = from_bundle {
+        name.to_string()
+    } else if let Some(ref tp) = term_program {
+        match tp.to_ascii_lowercase().as_str() {
+            "ghostty" => "Ghostty".to_string(),
+            "apple_terminal" => "Apple Terminal".to_string(),
+            "iterm.app" => "iTerm2".to_string(),
+            "wezterm" => "WezTerm".to_string(),
+            "warpterminal" => "Warp".to_string(),
+            "vscode" => "VS Code".to_string(),
+            _ => tp.clone(),
+        }
+    } else if has_kitty {
+        "Kitty".to_string()
+    } else if has_alacritty {
+        "Alacritty".to_string()
+    } else if has_wt {
+        "Windows Terminal".to_string()
+    } else {
+        "unknown".to_string()
+    };
+
+    let multiplexer = if has_tmux {
+        Some("tmux".to_string())
+    } else if has_zellij {
+        Some("zellij".to_string())
+    } else {
+        None
+    };
+
+    TerminalEnv {
+        terminal,
+        term_program,
+        bundle_id,
+        multiplexer,
+        ssh,
+    }
 }
 
 impl SessionRecord {
@@ -505,6 +677,36 @@ impl Database {
                 PRAGMA user_version = 3;",
             )?;
         }
+        if version < 4 {
+            self.conn.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'tui';
+                 ALTER TABLE sessions ADD COLUMN tz_offset_mins INTEGER;
+                 ALTER TABLE sessions ADD COLUMN batch_id TEXT;
+                 ALTER TABLE sessions ADD COLUMN batch_index INTEGER;
+                 ALTER TABLE sessions ADD COLUMN batch_total INTEGER;
+                 ALTER TABLE sessions ADD COLUMN pause_count INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE sessions ADD COLUMN paused_secs INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE sessions ADD COLUMN adjusted_secs INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE sessions ADD COLUMN context_switches INTEGER NOT NULL DEFAULT 0;
+
+                 ALTER TABLE activities ADD COLUMN completed_at TEXT;
+
+                 CREATE TABLE IF NOT EXISTS session_events (
+                     id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                     session_id     TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                     event_type     TEXT NOT NULL,
+                     delta_secs     INTEGER,
+                     tz_offset_mins INTEGER,
+                     metadata_json  TEXT,
+                     occurred_at    TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_session_events_session  ON session_events(session_id);
+                 CREATE INDEX IF NOT EXISTS idx_session_events_occurred ON session_events(occurred_at);
+                 CREATE INDEX IF NOT EXISTS idx_session_events_type     ON session_events(event_type);
+
+                 PRAGMA user_version = 4;",
+            )?;
+        }
         Ok(())
     }
 
@@ -886,7 +1088,7 @@ impl Database {
     pub fn get_activity_by_id(&self, id_or_prefix: &str) -> rusqlite::Result<Option<Activity>> {
         let like_prefix = format!("{}%", id_or_prefix.trim());
         let mut stmt = self.conn.prepare(
-            "SELECT a.id, a.project_id, p.name, a.name, a.estimated_pomodoros, a.completed, a.created_at,
+            "SELECT a.id, a.project_id, p.name, a.name, a.estimated_pomodoros, a.completed, a.created_at, a.completed_at,
                     COALESCE(SUM(CASE WHEN s.phase='work' AND s.status='completed' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN s.phase='work' AND s.status IN ('completed','partial') THEN s.actual_secs ELSE 0 END), 0)
              FROM activities a
@@ -897,7 +1099,7 @@ impl Database {
              LIMIT 1",
         )?;
         stmt.query_row(params![id_or_prefix.trim(), like_prefix], |row| {
-            let secs: i64 = row.get(8)?;
+            let secs: i64 = row.get(9)?;
             Ok(Activity {
                 id: row.get(0)?,
                 project_id: row.get(1)?,
@@ -906,7 +1108,8 @@ impl Database {
                 estimated_pomodoros: row.get::<_, i64>(4)? as u32,
                 completed: row.get::<_, i64>(5)? != 0,
                 created_at: row.get(6)?,
-                pomodoros_spent: row.get::<_, i64>(7)? as u32,
+                completed_at: row.get(7)?,
+                pomodoros_spent: row.get::<_, i64>(8)? as u32,
                 total_focus_mins: ((secs + 30) / 60) as u32,
             })
         })
@@ -919,7 +1122,7 @@ impl Database {
         include_completed: bool,
     ) -> rusqlite::Result<Vec<Activity>> {
         let mut sql = String::from(
-            "SELECT a.id, a.project_id, p.name, a.name, a.estimated_pomodoros, a.completed, a.created_at,
+            "SELECT a.id, a.project_id, p.name, a.name, a.estimated_pomodoros, a.completed, a.created_at, a.completed_at,
                     COALESCE(SUM(CASE WHEN s.phase='work' AND s.status='completed' THEN 1 ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN s.phase='work' AND s.status IN ('completed','partial') THEN s.actual_secs ELSE 0 END), 0)
              FROM activities a
@@ -937,7 +1140,7 @@ impl Database {
 
         let mut stmt = self.conn.prepare(&sql)?;
         let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Activity> {
-            let secs: i64 = row.get(8)?;
+            let secs: i64 = row.get(9)?;
             Ok(Activity {
                 id: row.get(0)?,
                 project_id: row.get(1)?,
@@ -946,7 +1149,8 @@ impl Database {
                 estimated_pomodoros: row.get::<_, i64>(4)? as u32,
                 completed: row.get::<_, i64>(5)? != 0,
                 created_at: row.get(6)?,
-                pomodoros_spent: row.get::<_, i64>(7)? as u32,
+                completed_at: row.get(7)?,
+                pomodoros_spent: row.get::<_, i64>(8)? as u32,
                 total_focus_mins: ((secs + 30) / 60) as u32,
             })
         };
@@ -981,11 +1185,34 @@ impl Database {
         let Some(act) = self.get_activity_by_id(id_or_prefix)? else {
             return Ok(None);
         };
-        let next = if act.completed { 0 } else { 1 };
+        let next_completed = !act.completed;
+        let next_flag = if next_completed { 1 } else { 0 };
+        let completed_at = if next_completed {
+            Some(Utc::now().to_rfc3339())
+        } else {
+            None
+        };
         self.conn.execute(
-            "UPDATE activities SET completed = ?1 WHERE id = ?2",
-            params![next, act.id],
+            "UPDATE activities SET completed = ?1, completed_at = ?2 WHERE id = ?3",
+            params![next_flag, completed_at, act.id],
         )?;
+        let _ = self.record_event(
+            None,
+            if next_completed {
+                "activity_completed"
+            } else {
+                "activity_reopened"
+            },
+            None,
+            Some(serde_json::json!({
+                "activity_id": act.id,
+                "project_id": act.project_id,
+                "project": act.project_name,
+                "name": act.name,
+                "estimated_pomodoros": act.estimated_pomodoros,
+                "pomodoros_spent": act.pomodoros_spent,
+            })),
+        );
         self.get_activity_by_id(act.id.as_str())
     }
 
@@ -1027,16 +1254,70 @@ impl Database {
         activity_id: Option<&ActivityId>,
         notes: &str,
     ) -> rusqlite::Result<SessionRecord> {
+        self.start_session_with_meta(
+            phase,
+            planned_mins,
+            project_id,
+            activity_id,
+            notes,
+            &SessionStartMeta::default(),
+        )
+    }
+
+    pub fn start_session_with_meta(
+        &self,
+        phase: PomodoroPhase,
+        planned_mins: u32,
+        project_id: Option<&ProjectId>,
+        activity_id: Option<&ActivityId>,
+        notes: &str,
+        meta: &SessionStartMeta,
+    ) -> rusqlite::Result<SessionRecord> {
         let id = SessionId::new();
         let now = Utc::now().to_rfc3339();
+        let tz = local_tz_offset_mins();
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, activity_id, phase, status, planned_mins, actual_secs, started_at, ended_at, notes)
-             VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, 0, ?6, NULL, ?7)",
-            params![id, project_id, activity_id, phase.as_str(), planned_mins, now, notes],
+            "INSERT INTO sessions (
+                 id, project_id, activity_id, phase, status, planned_mins, actual_secs,
+                 started_at, ended_at, notes, source, tz_offset_mins, batch_id, batch_index, batch_total
+             )
+             VALUES (?1, ?2, ?3, ?4, 'in_progress', ?5, 0, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                id,
+                project_id,
+                activity_id,
+                phase.as_str(),
+                planned_mins,
+                now,
+                notes,
+                meta.source,
+                tz,
+                meta.batch_id,
+                meta.batch_index,
+                meta.batch_total,
+            ],
         )?;
-        Ok(self
+        let rec = self
             .get_session_by_id(id.as_str())?
-            .expect("inserted session"))
+            .expect("inserted session");
+        let _ = self.record_event(
+            Some(&rec.id),
+            "session_started",
+            None,
+            Some(serde_json::json!({
+                "phase": rec.phase.as_str(),
+                "planned_mins": rec.planned_mins,
+                "source": rec.source,
+                "space": rec.space,
+                "project": rec.project_name,
+                "activity": rec.activity_name,
+                "batch_id": rec.batch_id,
+                "batch_index": rec.batch_index,
+                "batch_total": rec.batch_total,
+                "env": detect_terminal_env(),
+            })),
+        );
+        Ok(rec)
     }
 
     pub fn finish_session(
@@ -1045,11 +1326,56 @@ impl Database {
         status: SessionStatus,
         actual_secs: u32,
     ) -> rusqlite::Result<()> {
+        self.finish_session_with_meta(
+            session_id,
+            status,
+            actual_secs,
+            &SessionFinishMeta::default(),
+        )
+    }
+
+    pub fn finish_session_with_meta(
+        &self,
+        session_id: &SessionId,
+        status: SessionStatus,
+        actual_secs: u32,
+        meta: &SessionFinishMeta,
+    ) -> rusqlite::Result<()> {
         let now = Utc::now().to_rfc3339();
         self.conn.execute(
-            "UPDATE sessions SET status = ?1, actual_secs = ?2, ended_at = ?3 WHERE id = ?4",
-            params![status.as_str(), actual_secs, now, session_id],
+            "UPDATE sessions
+             SET status = ?1, actual_secs = ?2, ended_at = ?3,
+                 pause_count = ?4, paused_secs = ?5, adjusted_secs = ?6, context_switches = ?7
+             WHERE id = ?8",
+            params![
+                status.as_str(),
+                actual_secs,
+                now,
+                meta.pause_count,
+                meta.paused_secs,
+                meta.adjusted_secs,
+                meta.context_switches,
+                session_id,
+            ],
         )?;
+        let ev_type = match status {
+            SessionStatus::Completed => "completed",
+            SessionStatus::Skipped => "skipped",
+            SessionStatus::Partial => "stopped",
+            SessionStatus::InProgress => "updated",
+        };
+        let _ = self.record_event(
+            Some(session_id),
+            ev_type,
+            Some(i64::from(actual_secs)),
+            Some(serde_json::json!({
+                "status": status.as_str(),
+                "pause_count": meta.pause_count,
+                "paused_secs": meta.paused_secs,
+                "adjusted_secs": meta.adjusted_secs,
+                "context_switches": meta.context_switches,
+            })),
+        );
         Ok(())
     }
 
@@ -1068,9 +1394,13 @@ impl Database {
         let actual_secs = mins.saturating_mul(60);
         let ended_at = started_at + Duration::minutes(i64::from(mins));
         let id = SessionId::new();
+        let tz = local_tz_offset_mins();
         self.conn.execute(
-            "INSERT INTO sessions (id, project_id, activity_id, phase, status, planned_mins, actual_secs, started_at, ended_at, notes)
-             VALUES (?1, ?2, ?3, 'work', ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO sessions (
+                 id, project_id, activity_id, phase, status, planned_mins, actual_secs,
+                 started_at, ended_at, notes, source, tz_offset_mins
+             )
+             VALUES (?1, ?2, ?3, 'work', ?4, ?5, ?6, ?7, ?8, ?9, 'manual_retro', ?10)",
             params![
                 id,
                 project_id,
@@ -1081,11 +1411,25 @@ impl Database {
                 started_at.to_rfc3339(),
                 ended_at.to_rfc3339(),
                 notes.trim(),
+                tz,
             ],
         )?;
-        Ok(self
+        let rec = self
             .get_session_by_id(id.as_str())?
-            .expect("inserted manual session"))
+            .expect("inserted manual session");
+        let _ = self.record_event(
+            Some(&rec.id),
+            "manual_logged",
+            Some(i64::from(actual_secs)),
+            Some(serde_json::json!({
+                "planned_mins": mins,
+                "started_at": rec.started_at,
+                "space": rec.space,
+                "project": rec.project_name,
+                "activity": rec.activity_name,
+            })),
+        );
+        Ok(rec)
     }
 
     /// Recovers orphaned `in_progress` sessions left behind by an unclean exit or crash.
@@ -1130,6 +1474,15 @@ impl Database {
                 "UPDATE sessions SET status = ?1, actual_secs = ?2, ended_at = ?3 WHERE id = ?4",
                 params![status.as_str(), actual_secs, ended_at, id],
             )?;
+            let _ = self.record_event(
+                Some(&id),
+                "crash_recovered",
+                Some(i64::from(actual_secs)),
+                Some(serde_json::json!({
+                    "recovered_status": status.as_str(),
+                    "planned_mins": planned_mins,
+                })),
+            );
             recovered += 1;
         }
         Ok(recovered)
@@ -1140,7 +1493,9 @@ impl Database {
         let like_prefix = format!("{}%", trimmed);
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.project_id, p.name, p.space, s.activity_id, a.name, s.phase, s.status,
-                    s.planned_mins, s.actual_secs, s.started_at, s.ended_at, s.notes
+                    s.planned_mins, s.actual_secs, s.started_at, s.ended_at, s.notes,
+                    s.source, s.tz_offset_mins, s.batch_id, s.batch_index, s.batch_total,
+                    s.pause_count, s.paused_secs, s.adjusted_secs, s.context_switches
              FROM sessions s
              LEFT JOIN projects p ON p.id = s.project_id
              LEFT JOIN activities a ON a.id = s.activity_id
@@ -1166,6 +1521,15 @@ impl Database {
             started_at: row.get(10)?,
             ended_at: row.get(11)?,
             notes: row.get(12)?,
+            source: row.get(13)?,
+            tz_offset_mins: row.get(14)?,
+            batch_id: row.get(15)?,
+            batch_index: row.get::<_, Option<i64>>(16)?.map(|v| v as u32),
+            batch_total: row.get::<_, Option<i64>>(17)?.map(|v| v as u32),
+            pause_count: row.get::<_, i64>(18)? as u32,
+            paused_secs: row.get::<_, i64>(19)? as u32,
+            adjusted_secs: row.get::<_, i64>(20)? as i32,
+            context_switches: row.get::<_, i64>(21)? as u32,
         })
     }
 
@@ -1216,10 +1580,111 @@ impl Database {
         Ok(count > 0)
     }
 
+    // --- Passive Telemetry Events ---
+
+    /// Appends a single lightweight event row (~20µs in WAL mode, no background threads).
+    pub fn record_event(
+        &self,
+        session_id: Option<&SessionId>,
+        event_type: &str,
+        delta_secs: Option<i64>,
+        metadata: Option<serde_json::Value>,
+    ) -> rusqlite::Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let tz = local_tz_offset_mins();
+        let meta_str = metadata.map(|v| v.to_string());
+        self.conn.execute(
+            "INSERT INTO session_events (session_id, event_type, delta_secs, tz_offset_mins, metadata_json, occurred_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![session_id, event_type, delta_secs, tz, meta_str, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_events(&self, filter: &EventFilter) -> rusqlite::Result<Vec<EventRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, event_type, delta_secs, tz_offset_mins, metadata_json, occurred_at
+             FROM session_events
+             ORDER BY occurred_at DESC, id DESC",
+        )?;
+        let all: Vec<EventRecord> = stmt
+            .query_map([], |row| {
+                let meta_raw: Option<String> = row.get(5)?;
+                let metadata = meta_raw.and_then(|s| serde_json::from_str(&s).ok());
+                Ok(EventRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    event_type: row.get(2)?,
+                    delta_secs: row.get(3)?,
+                    tz_offset_mins: row.get(4)?,
+                    metadata,
+                    occurred_at: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let from_d = filter
+            .from_date
+            .as_deref()
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+        let to_d = filter
+            .to_date
+            .as_deref()
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+        let sess_prefix = filter
+            .session_prefix
+            .as_deref()
+            .map(|s| s.trim().trim_start_matches('#').to_ascii_lowercase());
+
+        let mut filtered: Vec<EventRecord> = all
+            .into_iter()
+            .filter(|ev| {
+                if let Some(ref et) = filter.event_type {
+                    if !ev.event_type.eq_ignore_ascii_case(et.trim()) {
+                        return false;
+                    }
+                }
+                if let Some(ref pref) = sess_prefix {
+                    let matches = ev
+                        .session_id
+                        .as_ref()
+                        .map(|sid| sid.as_str().to_ascii_lowercase().starts_with(pref))
+                        .unwrap_or(false);
+                    if !matches {
+                        return false;
+                    }
+                }
+                if from_d.is_some() || to_d.is_some() {
+                    if let Ok(dt) = DateTime::parse_from_rfc3339(&ev.occurred_at) {
+                        let local_d = dt.with_timezone(&Local).date_naive();
+                        if let Some(fd) = from_d {
+                            if local_d < fd {
+                                return false;
+                            }
+                        }
+                        if let Some(td) = to_d {
+                            if local_d > td {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            })
+            .collect();
+
+        if let Some(limit) = filter.limit {
+            filtered.truncate(limit);
+        }
+        Ok(filtered)
+    }
+
     pub fn list_sessions(&self, filter: &SessionFilter) -> rusqlite::Result<Vec<SessionRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT s.id, s.project_id, p.name, p.space, s.activity_id, a.name, s.phase, s.status,
-                    s.planned_mins, s.actual_secs, s.started_at, s.ended_at, s.notes
+                    s.planned_mins, s.actual_secs, s.started_at, s.ended_at, s.notes,
+                    s.source, s.tz_offset_mins, s.batch_id, s.batch_index, s.batch_total,
+                    s.pause_count, s.paused_secs, s.adjusted_secs, s.context_switches
              FROM sessions s
              LEFT JOIN projects p ON p.id = s.project_id
              LEFT JOIN activities a ON a.id = s.activity_id
@@ -1881,5 +2346,137 @@ mod tests {
         assert!(parse_manual_start_time("09:30", 25).is_ok());
         assert!(parse_manual_start_time("2026-11-30 14:15", 25).is_ok());
         assert!(parse_manual_start_time("not-a-time", 25).is_err());
+    }
+
+    #[test]
+    fn test_passive_telemetry_events_and_completed_at() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db
+            .get_or_create_project_in_space("backend-api", Some("Work"), None)
+            .unwrap();
+        let act = db.get_or_create_activity(&proj.id, "Auth", 2).unwrap();
+        assert!(act.completed_at.is_none());
+
+        let done = db
+            .toggle_activity_completed(act.id.as_str())
+            .unwrap()
+            .unwrap();
+        assert!(done.completed);
+        assert!(done.completed_at.is_some());
+
+        let reopened = db
+            .toggle_activity_completed(act.id.as_str())
+            .unwrap()
+            .unwrap();
+        assert!(!reopened.completed);
+        assert!(reopened.completed_at.is_none());
+
+        let start_meta = SessionStartMeta {
+            source: "cli_quick".to_string(),
+            batch_id: Some("batch-1".to_string()),
+            batch_index: Some(1),
+            batch_total: Some(2),
+        };
+        let sess = db
+            .start_session_with_meta(
+                PomodoroPhase::Work,
+                25,
+                Some(&proj.id),
+                Some(&act.id),
+                "",
+                &start_meta,
+            )
+            .unwrap();
+        assert_eq!(sess.source, "cli_quick");
+        assert!(sess.tz_offset_mins.is_some());
+        assert_eq!(sess.batch_id.as_deref(), Some("batch-1"));
+        assert_eq!(sess.batch_index, Some(1));
+        assert_eq!(sess.batch_total, Some(2));
+
+        let fin_meta = SessionFinishMeta {
+            pause_count: 2,
+            paused_secs: 95,
+            adjusted_secs: 300,
+            context_switches: 1,
+        };
+        db.finish_session_with_meta(&sess.id, SessionStatus::Completed, 1800, &fin_meta)
+            .unwrap();
+
+        let loaded = db.get_session_by_id(sess.id.as_str()).unwrap().unwrap();
+        assert_eq!(loaded.pause_count, 2);
+        assert_eq!(loaded.paused_secs, 95);
+        assert_eq!(loaded.adjusted_secs, 300);
+        assert_eq!(loaded.context_switches, 1);
+
+        let all_events = db.list_events(&EventFilter::default()).unwrap();
+        let types: Vec<&str> = all_events.iter().map(|e| e.event_type.as_str()).collect();
+        assert!(types.contains(&"activity_completed"));
+        assert!(types.contains(&"activity_reopened"));
+        assert!(types.contains(&"session_started"));
+        assert!(types.contains(&"completed"));
+
+        let sess_events = db
+            .list_events(&EventFilter {
+                session_prefix: Some(sess.short_id().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(sess_events.len(), 2);
+    }
+
+    #[test]
+    fn test_resolve_terminal_env_distinguishes_terminals_and_ides() {
+        let ghostty = resolve_terminal_env(
+            Some("com.mitchellh.ghostty".to_string()),
+            Some("ghostty".to_string()),
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(ghostty.terminal, "Ghostty");
+        assert_eq!(ghostty.multiplexer, None);
+        assert!(!ghostty.ssh);
+
+        let codium = resolve_terminal_env(
+            Some("com.vscodium".to_string()),
+            Some("vscode".to_string()),
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(codium.terminal, "VSCodium");
+        assert_eq!(codium.multiplexer.as_deref(), Some("tmux"));
+
+        let agy = resolve_terminal_env(
+            Some("com.google.antigravity".to_string()),
+            Some("vscode".to_string()),
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(agy.terminal, "Antigravity");
+
+        let apple_term = resolve_terminal_env(
+            None,
+            Some("Apple_Terminal".to_string()),
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+        );
+        assert_eq!(apple_term.terminal, "Apple Terminal");
+        assert_eq!(apple_term.multiplexer.as_deref(), Some("zellij"));
+        assert!(apple_term.ssh);
     }
 }

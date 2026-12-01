@@ -1,5 +1,6 @@
 use crate::db::{
-    parse_manual_start_time, Database, ImportPayload, SessionFilter, SessionStatus, StatsRange,
+    parse_manual_start_time, Database, EventFilter, ImportPayload, SessionFilter, SessionStatus,
+    StatsRange,
 };
 use crate::ics_server;
 use crate::ipc::{self, IpcRequest};
@@ -97,6 +98,22 @@ pub enum Command {
     Sessions {
         #[command(subcommand)]
         action: SessionCmd,
+    },
+    /// Query passive local telemetry events (app open/close, pauses, resumes, extensions, switches)
+    Events {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        /// Filter by event type (e.g. app_opened, paused, resumed, extended, context_switched)
+        #[arg(long = "type")]
+        event_type: Option<String>,
+        /// Filter by session ID or prefix
+        #[arg(long)]
+        session: Option<String>,
+        /// Maximum events to return (default: 100)
+        #[arg(long)]
+        limit: Option<usize>,
     },
     /// View focus statistics and breakdowns
     Stats {
@@ -293,6 +310,7 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "projects",
     "activities",
     "sessions",
+    "events",
     "stats",
     "import",
     "export",
@@ -897,6 +915,48 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
             }
             Ok(CliDispatch::Handled)
         }
+        Some(Command::Events {
+            from,
+            to,
+            event_type,
+            session,
+            limit,
+        }) => {
+            let filter = EventFilter {
+                from_date: from,
+                to_date: to,
+                event_type,
+                session_prefix: session,
+                limit: Some(limit.unwrap_or(100)),
+            };
+            let events = db.list_events(&filter).map_err(|e| e.to_string())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&events).unwrap());
+            } else if events.is_empty() {
+                println!("No events found.");
+            } else {
+                for ev in &events {
+                    let ts = chrono::DateTime::parse_from_rfc3339(&ev.occurred_at)
+                        .map(|d| {
+                            d.with_timezone(&chrono::Local)
+                                .format("%Y-%m-%d %H:%M:%S")
+                                .to_string()
+                        })
+                        .unwrap_or_else(|_| ev.occurred_at.clone());
+                    let sid = ev
+                        .session_id
+                        .as_ref()
+                        .map(|s| s.short())
+                        .unwrap_or("--------");
+                    let delta = ev
+                        .delta_secs
+                        .map(|d| format!(" delta={}s", d))
+                        .unwrap_or_default();
+                    println!("{}  {}  {:<18}{}", ts, sid, ev.event_type, delta);
+                }
+            }
+            Ok(CliDispatch::Handled)
+        }
         Some(Command::Stats {
             range,
             space,
@@ -1159,6 +1219,15 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
                 ]
             },
             {
+                "command": "tomatui events [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--type EVENT] [--session ID] [--limit N] --json",
+                "description": "Query passive local telemetry events (app_opened, app_closed, session_started, paused, resumed, extended, trimmed, context_switched, note_updated, completed, stopped, skipped, crash_recovered, manual_logged, activity_completed)",
+                "examples": [
+                    "tomatui events --limit 50 --json",
+                    "tomatui events --type app_opened --from 2026-11-01 --json",
+                    "tomatui events --session <ID_PREFIX> --json"
+                ]
+            },
+            {
                 "command": "tomatui stats [--range today|week|month|year|all] [--space <SPACE>] [--project <PROJECT>] --json",
                 "examples": [
                     "tomatui stats --range week --json",
@@ -1238,10 +1307,11 @@ EOF
 ```
 *(Also accepts a top-level JSON array of project objects using `"name"` or `"project"`.)*
 
-## Sessions, Stats & Export
+## Sessions, Events, Stats & Export
 - `tomatui sessions add --mins <N> [--space <S>] [--project <P>] [--activity <A>] [--at now|HH:MM] [--notes <TEXT>] --json`
 - `tomatui sessions list [--space <SPACE>] [--project <PROJECT>] [--unassigned] --json`
 - `tomatui sessions edit <ID_PREFIX> [--project <P>] [--activity <A>] [--status completed|partial|skipped] [--notes <TEXT>] --json`
+- `tomatui events [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--type <EVENT>] [--session <ID>] [--limit <N>] --json`
 - `tomatui stats [--range today|week|month|year|all] [--space <SPACE>] [--project <PROJECT>] --json`
 - `tomatui export --format json|csv|ics [--space <SPACE>] [--project <PROJECT>]`
 
@@ -1325,6 +1395,9 @@ mod tests {
             vec!["tomatui", "calendar", "url", "--json"],
             vec!["tomatui", "calendar", "serve", "--port", "17420"],
             vec!["tomatui", "export", "--format", "ics"],
+            vec![
+                "tomatui", "events", "--type", "paused", "--limit", "20", "--json",
+            ],
             vec![
                 "tomatui",
                 "sessions",

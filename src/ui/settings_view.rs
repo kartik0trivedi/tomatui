@@ -17,12 +17,18 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         .split(area);
 
     f.render_widget(
-        Paragraph::new(Span::styled(
-            "Settings",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        )),
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "Settings",
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  ·  tomatui v{}", env!("CARGO_PKG_VERSION")),
+                Style::default().fg(theme.muted),
+            ),
+        ])),
         chunks[0],
     );
 

@@ -87,12 +87,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let ipc_server = IpcServer::bind_default();
     let mut term_osc = TermOsc::new();
 
+    let autostart = launch.autostart;
     let backend = CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut app = App::new(db, launch);
+    app.record_app_opened(autostart);
 
-    run_loop(&mut terminal, &mut app, ipc_server.as_ref(), &mut term_osc)?;
-    Ok(())
+    let res = run_loop(&mut terminal, &mut app, ipc_server.as_ref(), &mut term_osc);
+    app.record_app_closed();
+    res
 }
 
 fn run_loop(

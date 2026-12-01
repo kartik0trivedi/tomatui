@@ -144,6 +144,13 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
                 view.contains(expected_text),
                 "Expected '{expected_text}' on {expected_tab:?} at {width}x{height}"
             );
+            if expected_tab == ActiveTab::Settings {
+                let ver = format!("tomatui v{}", env!("CARGO_PKG_VERSION"));
+                assert!(
+                    view.contains(&ver),
+                    "Expected '{ver}' on Settings at {width}x{height}:\n{view}"
+                );
+            }
         }
 
         // 6. Active Timer + OSC state + Live IPC steer
@@ -293,4 +300,160 @@ fn test_audit_regressions_log_session_fit_and_delete_clears_active_context() {
     app.on_key(key(KeyCode::Char('d')));
     app.on_key(key(KeyCode::Char('d')));
     assert!(app.active_project.is_none());
+}
+
+#[test]
+fn test_select_on_focus_replace_deselect_and_ctrl_u_clear() {
+    let mut app = build_seeded_app();
+    let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+
+    // 1. PlanEditor: Tab selects each numeric field so typing replaces instead of appending
+    app.on_key(key(KeyCode::Char('t')));
+    assert!(app.modal_field_selected);
+    for ch in "50".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    assert!(!app.modal_field_selected);
+    app.on_key(key(KeyCode::Tab)); // break_buf ("5") selected
+    assert!(app.modal_field_selected);
+    for ch in "10".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    app.on_key(key(KeyCode::Tab)); // batches_buf ("1") selected
+    assert!(app.modal_field_selected);
+    app.on_key(key(KeyCode::Char('3')));
+    app.on_key(key(KeyCode::Enter));
+    assert_eq!(app.timer.plan.work_mins, 50);
+    assert_eq!(app.timer.plan.break_mins, 10);
+    assert_eq!(app.timer.plan.batches, 3);
+
+    // 2. ContextPicker: typing replaces selected Space; Right deselects Project to append; Ctrl+U clears
+    app.on_key(key(KeyCode::Char('p')));
+    assert!(app.modal_field_selected); // space_input is "Work"
+    for ch in "School".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    app.on_key(key(KeyCode::Tab)); // project_input ("backend-api") selected
+    assert!(app.modal_field_selected);
+    app.on_key(key(KeyCode::Right)); // drop selection without clearing
+    assert!(!app.modal_field_selected);
+    for ch in "-v2".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    if let ModalState::ContextPicker {
+        space_input,
+        project_input,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(space_input, "School");
+        assert_eq!(project_input, "backend-api-v2");
+    } else {
+        panic!("expected ContextPicker");
+    }
+    app.on_key(ctrl_u);
+    if let ModalState::ContextPicker { project_input, .. } = &app.modal {
+        assert_eq!(project_input, "");
+    } else {
+        panic!("expected ContextPicker");
+    }
+    app.on_key(key(KeyCode::Esc));
+
+    // 3. LogSession: duration ("25") and start ("now") replace on first keystroke; Backspace clears selected
+    app.on_key(key(KeyCode::Char('3'))); // History tab
+    app.on_key(key(KeyCode::Char('a'))); // LogSession
+    app.on_key(key(KeyCode::Tab)); // project
+    app.on_key(key(KeyCode::Tab)); // activity
+    app.on_key(key(KeyCode::Tab)); // duration ("25")
+    assert!(app.modal_field_selected);
+    for ch in "45".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    app.on_key(key(KeyCode::Tab)); // when ("now")
+    assert!(app.modal_field_selected);
+    for ch in "09:30".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    if let ModalState::LogSession {
+        duration_buf,
+        when_buf,
+        ..
+    } = &app.modal
+    {
+        assert_eq!(duration_buf, "45");
+        assert_eq!(when_buf, "09:30");
+    } else {
+        panic!("expected LogSession");
+    }
+    app.on_key(key(KeyCode::Esc));
+
+    // 4. NoteEditor: appends by default and Ctrl+U clears the entire note
+    app.on_key(key(KeyCode::Char('1'))); // Timer tab
+    app.active_note = "initial".to_string();
+    app.on_key(key(KeyCode::Char('n')));
+    assert!(!app.modal_field_selected);
+    for ch in " text".chars() {
+        app.on_key(key(KeyCode::Char(ch)));
+    }
+    if let ModalState::NoteEditor { buf } = &app.modal {
+        assert_eq!(buf, "initial text");
+    } else {
+        panic!("expected NoteEditor");
+    }
+    app.on_key(ctrl_u);
+    if let ModalState::NoteEditor { buf } = &app.modal {
+        assert_eq!(buf, "");
+    } else {
+        panic!("expected NoteEditor");
+    }
+    app.on_key(key(KeyCode::Esc));
+}
+
+#[test]
+fn test_app_passive_telemetry_lifecycle() {
+    let mut app = build_seeded_app();
+    app.record_app_opened(false);
+
+    // Start focus, pause, resume, extend (+5m), switch context via IPC, stop, close
+    app.start_focus_session();
+    let sid = app.active_session_id.clone().expect("active session id");
+    app.on_key(key(KeyCode::Char(' '))); // pause
+    app.on_key(key(KeyCode::Char(' '))); // resume
+    app.on_key(key(KeyCode::Char('+'))); // extend +300s
+    let _ = app.handle_ipc(IpcRequest::Switch {
+        space: Some("School".to_string()),
+        project: Some("thesis".to_string()),
+        activity: None,
+    });
+    app.stop_active_session();
+    app.record_app_closed();
+
+    let rec = app.db.get_session_by_id(sid.as_str()).unwrap().unwrap();
+    assert_eq!(rec.source, "tui");
+    assert!(rec.batch_id.is_some());
+    assert_eq!(rec.batch_index, Some(1));
+    assert_eq!(rec.pause_count, 1);
+    assert_eq!(rec.adjusted_secs, 300);
+    assert_eq!(rec.context_switches, 1);
+
+    let events = app
+        .db
+        .list_events(&tomatui::db::EventFilter::default())
+        .unwrap();
+    let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
+    for expected in [
+        "app_opened",
+        "session_started",
+        "paused",
+        "resumed",
+        "extended",
+        "context_switched",
+        "skipped",
+        "app_closed",
+    ] {
+        assert!(
+            types.contains(&expected),
+            "Missing telemetry event '{expected}' in {types:?}"
+        );
+    }
 }

@@ -13,10 +13,10 @@ A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed
 
 ## Features
 
-- **Minimalist TUI**: Bold geometric half-block numerals, smooth 8× sub-cell progress bar, mouse + keyboard navigation (`1–4` or `T/P/H/S` for tabs, `,` for Settings, `Esc` to return), and 18 built-in 24-bit RGB themes.
-- **Spaces → Projects → Activities → Editable Sessions**: Organize work with optional high-level Spaces (clients, teams, orgs), Projects, and Activities; live type-to-filter comboboxes in modals; filter History & Stats by Space (`←→`); start immediately (even unassigned), edit any live or historical session later, or log missed/retroactive sessions (`a` in History).
-- **Flexible Plans & Resilient Timer**: Quick presets (`25m × 1`, `25m × 2`, `50m × 2`) or manual 3-number entry (`t` → focus mins, break mins default `5`, batches default `1`), live ±5m adjustment (`+`/`-`), automatic last-context recall on startup, and crash recovery for interrupted sessions.
-- **Quick-Launch CLI, Live IPC & Agent JSON Interface**: Launch batches from your shell (`tomatui backend-api --25 --2`), inspect or control a running TUI via local Unix socket (`tomatui status`, `tomatui live pause|resume|skip|stop|switch`), generate shell completions (`tomatui completions`), and let AI agents query or update sessions via `--json`.
+- **Minimalist TUI**: Bold geometric half-block numerals (automatically switching `MM:SS` → `H:MM:SS` at 60+ minutes), smooth 8× sub-cell progress bar, mouse + keyboard navigation (`1–4` or `T/P/H/S` for tabs, `,` for Settings, `Esc` to return), and 18 built-in 24-bit RGB themes.
+- **Timer & Track Modes**: Switch in one keystroke (`m` or clicking `[ Timer │ Track ]`) between structured Pomodoro countdown plans (`25m × 1`, `25m × 2`, `50m × 2`, or custom `t` plans with live ±5m `+`/`-`) and open-ended count-up **Track** mode (`tomatui track`).
+- **Spaces → Projects → Activities → Editable Sessions**: Organize work with optional high-level Spaces (clients, teams, orgs), Projects, and Activities; live type-to-filter comboboxes and select-on-focus inputs in modals; filter History & Stats by Space (`←→`); start immediately (even unassigned), edit any live or historical session later, or log missed/retroactive sessions (`a` in History).
+- **Quick-Launch CLI, Live IPC & Agent Telemetry**: Launch countdown batches (`tomatui backend-api --25 --2`) or Track mode (`tomatui track backend-api`), inspect or steer a running TUI via local Unix socket (`tomatui status`, `tomatui live pause|resume|skip|stop|switch`), query rich local-only lifecycle telemetry (`tomatui events --json`), generate shell completions (`tomatui completions`), and let AI agents analyze sessions via `--json`.
 - **Local Calendar Sync (iCalendar / ICS)**: Export `.ics` files (`tomatui export --format ics`) or enable the opt-in read-only `127.0.0.1` ICS subscription feed (`tomatui calendar serve` or `, Settings` → **Local Calendar Feed**) for Apple Calendar, Outlook, and Thunderbird — including per-Space feeds.
 - **Zero-Asset Audio & Terminal Alerts**: Pure in-memory synthesized PCM16 chimes, native desktop notifications, plus **OSC 0** live window titles and **OSC 9;4** native terminal progress bars.
 
@@ -78,6 +78,9 @@ tomatui backend-api --25 --2 --activity "API schema" --break 10
 
 # Start an unassigned batch (assign project/activity later)
 tomatui --50 --2
+
+# Start open-ended count-up time tracking (Track mode)
+tomatui track backend-api --space Work
 ```
 
 ## CLI & Agent Usage
@@ -122,8 +125,9 @@ tomatui sessions list --unassigned --json
 tomatui sessions add --project backend-api --activity "API schema" --mins 25 --at "09:00" --json
 tomatui sessions edit <ID_PREFIX> --project backend-api --activity "API schema" --notes "Done" --json
 
-# Analytics, Calendar & Export
+# Analytics, Telemetry Events, Calendar & Export
 tomatui stats --range week --space Work --json
+tomatui events --limit 50 --json
 tomatui export --format csv --space Work
 tomatui export --format ics --space Work > work-focus.ics
 tomatui calendar url

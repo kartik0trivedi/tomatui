@@ -5,6 +5,32 @@ All notable changes to `tomatui` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-03
+
+### Added
+- **Track Mode (Open-Ended Count-Up Time Tracking)**:
+  - Renamed Tab 1 to **`1 Time`** (`T`) and added a clickable **`[ Timer │ Track ] (m)`** mode pill on the Opening View to switch between Pomodoro countdown and open-ended count-up tracking in one keystroke.
+  - Automatic **`H:MM:SS`** bold geometric numerals once tracked sessions reach 60+ minutes (`MM:SS` under 60m).
+  - Dedicated active Track UI (`● Tracking · Count up`, `Started at HH:MM`, `Note (n)` on Opening View, `Esc · Save`), color-coded **`track`** badge in History, and full inclusion in Stats, streaks, exports, and the local ICS calendar feed.
+  - CLI quick-launch via `tomatui track [PROJECT] [--space <S>] [--activity <A>] [--no-autostart]`.
+  - Terminal **OSC 0** (`⏱`) title and **OSC 9;4** indeterminate pulsing progress bar (state `3`), IPC `LiveStatus.mode` + `elapsed_secs`, and crash-recovery support (`planned_mins == 0` capped at 8h).
+- **Passive Local Telemetry (`v4` SQLite Schema)**:
+  - Zero-overhead, discrete-event local analytics stored in SQLite (no per-tick writes, no background threads, 100% offline):
+    - New `sessions` columns: `source`, `tz_offset_mins`, `batch_id`, `batch_index`, `batch_total`, `pause_count`, `paused_secs`, `adjusted_secs`, and `context_switches`.
+    - New `activities.completed_at` timestamp for task lead-time analysis.
+    - New append-only `session_events` table recording `app_opened`, `app_closed`, `session_started`, `paused`, `resumed`, `extended`, `trimmed`, `context_switched`, `note_updated`, `completed`, `stopped`, `skipped`, `crash_recovered`, `manual_logged`, `activity_completed`, and `activity_reopened`.
+    - Automatic host terminal / IDE detection (`Ghostty`, `Apple Terminal`, `iTerm2`, `WezTerm`, `Kitty`, `Alacritty`, `VSCodium`, `VS Code`, `Antigravity`, `Cursor`, `tmux`/`zellij`, `ssh`) from inherited environment variables (zero OS permissions).
+  - New `tomatui events [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--type <EVENT>] [--session <ID>] [--limit <N>] [--json]` CLI subcommand and updated `tomatui guide`.
+- **Settings Version Indicator**: Displays `Settings · tomatui v<version>` in the Settings header.
+
+### Changed
+- **Select-on-Focus & `Ctrl+U` Clear in Modals**:
+  - Tabbing into value/combobox fields (`PlanEditor`, `ContextPicker`, `LogSession`, `ItemEditor` Est/Space, `CalendarPortEditor`) selects existing text with a solid primary highlight so typing replaces it immediately, `Backspace` clears it, and `←`/`→` deselects to append.
+  - Added `Ctrl+U` to clear the active input in every text modal.
+
+### Fixed
+- **Stats Daily Bar Chart on Narrow Viewports**: Dynamically sizes the visible window from the tail of `last_7_days` (updating the heading to `Last N Days (minutes)`) so the newest days are always visible even in compact floating terminals.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

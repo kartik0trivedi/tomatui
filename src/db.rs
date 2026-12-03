@@ -277,6 +277,11 @@ impl SessionRecord {
     pub fn actual_mins(&self) -> u32 {
         (self.actual_secs + 30) / 60
     }
+
+    pub fn is_track(&self) -> bool {
+        self.source.starts_with("track")
+            || (self.phase == PomodoroPhase::Work && self.planned_mins == 0)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1455,7 +1460,12 @@ impl Database {
         let now = Utc::now();
         let mut recovered = 0usize;
         for (id, planned_mins, started_at) in stale {
-            let max_secs = i64::from(planned_mins).saturating_mul(60);
+            // Open-ended Track sessions start with planned_mins = 0; cap recovery at 8h (480m).
+            let max_secs = if planned_mins == 0 {
+                480 * 60
+            } else {
+                i64::from(planned_mins).saturating_mul(60)
+            };
             let (actual_secs, ended_at) = match DateTime::parse_from_rfc3339(&started_at) {
                 Ok(start_dt) => {
                     let start_utc = start_dt.with_timezone(&Utc);
@@ -2312,6 +2322,27 @@ mod tests {
 
         // Idempotent: second call recovers 0
         assert_eq!(db.recover_stale_sessions().unwrap(), 0);
+
+        // Open-ended Track session (planned_mins = 0) recovers elapsed time instead of capping at 0
+        let track_start = SessionStartMeta {
+            source: "track".to_string(),
+            ..Default::default()
+        };
+        let s_track = db
+            .start_session_with_meta(PomodoroPhase::Work, 0, None, None, "", &track_start)
+            .unwrap();
+        let one_hr_ago = (Utc::now() - Duration::minutes(60)).to_rfc3339();
+        db.conn
+            .execute(
+                "UPDATE sessions SET started_at = ?1 WHERE id = ?2",
+                params![one_hr_ago, s_track.id],
+            )
+            .unwrap();
+        assert_eq!(db.recover_stale_sessions().unwrap(), 1);
+        let r_track = db.get_session_by_id(s_track.id.as_str()).unwrap().unwrap();
+        assert!(r_track.is_track());
+        assert_eq!(r_track.status, SessionStatus::Partial);
+        assert!(r_track.actual_secs >= 3590);
     }
 
     #[test]

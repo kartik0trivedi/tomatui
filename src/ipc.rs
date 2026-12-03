@@ -25,10 +25,12 @@ pub enum IpcRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveStatus {
+    pub mode: String,
     pub status: String,
     pub phase: PomodoroPhase,
     pub current_batch: u32,
     pub total_batches: u32,
+    pub elapsed_secs: u32,
     pub remaining_secs: u32,
     pub total_secs: u32,
     pub progress_pct: u8,
@@ -278,10 +280,12 @@ mod tests {
                     ok: true,
                     message: Some("ok".to_string()),
                     live: Some(LiveStatus {
+                        mode: "timer".to_string(),
                         status: "running".to_string(),
                         phase: PomodoroPhase::Work,
                         current_batch: 1,
                         total_batches: 2,
+                        elapsed_secs: 0,
                         remaining_secs: 1500,
                         total_secs: 1500,
                         progress_pct: 0,

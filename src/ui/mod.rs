@@ -56,7 +56,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 fn render_header(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let nav_y = area.y;
     let tabs = [
-        ("1", "Timer", ActiveTab::Timer),
+        ("1", "Time", ActiveTab::Timer),
         ("2", "Projects", ActiveTab::Projects),
         ("3", "History", ActiveTab::History),
         ("4", "Stats", ActiveTab::Stats),
@@ -156,11 +156,20 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 
     let hints = match app.active_tab {
         ActiveTab::Timer if app.timer.status() == TimerStatus::Idle => {
-            if app.opening_focus == 2 {
-                "↑↓ Move   Enter Start   p Focus   t Plan   ? Help   q Quit  "
+            if app.timer.is_track() {
+                if app.opening_focus == 2 {
+                    "↑↓ Move   Enter Track   p Focus   m Timer   ? Help   q Quit  "
+                } else {
+                    "↑↓ Move   Enter Open   Space Track   p Focus   m Timer   q Quit  "
+                }
+            } else if app.opening_focus == 2 {
+                "↑↓ Move   Enter Start   p Focus   t Plan   m Track   ? Help   q Quit  "
             } else {
-                "↑↓ Move   Enter Open   Space Start   p Focus   t Plan   q Quit  "
+                "↑↓ Move   Enter Open   Space Start   p Focus   t Plan   m Track   q Quit  "
             }
+        }
+        ActiveTab::Timer if app.timer.is_track() => {
+            "Space Pause   p Focus   n Note   Esc Save & Stop   q Quit  "
         }
         ActiveTab::Timer => "Space Pause   ±5m   s Skip   p Focus   n Note   Esc Stop   q Quit  ",
         ActiveTab::Projects => {

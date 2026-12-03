@@ -114,6 +114,7 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 .map(|dt| dt.with_timezone(&Local).format("%b %d %H:%M").to_string())
                 .unwrap_or_else(|_| s.started_at[..s.started_at.len().min(12)].to_string());
             let (phase_lbl, phase_col) = match s.phase {
+                PomodoroPhase::Work if s.is_track() => ("track", theme.secondary),
                 PomodoroPhase::Work => ("work", theme.work),
                 PomodoroPhase::ShortBreak => ("rest", theme.short_break),
                 PomodoroPhase::LongBreak => ("long", theme.long_break),

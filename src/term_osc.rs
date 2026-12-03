@@ -16,34 +16,33 @@ impl TermOsc {
     }
 
     /// Formats the OSC 0 title and OSC 9;4 `(state, pct)` pair for the current app state.
-    /// OSC 9;4 states: 0 = clear, 1 = normal (running), 4 = paused/warning.
+    /// OSC 9;4 states: 0 = clear, 1 = normal (running), 3 = indeterminate (Track running), 4 = paused.
     pub fn compute_state(app: &App) -> (String, (u8, u8)) {
         match app.timer.status() {
             TimerStatus::Idle => ("tomatui".to_string(), (0, 0)),
             TimerStatus::Running => {
-                let (m, s) = app.timer.formatted_time();
-                let pct = (app.timer.progress_ratio() * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8;
-                let title = format!(
-                    "{:02}:{:02} · {} — tomatui",
-                    m,
-                    s,
-                    app.active_context_label()
-                );
-                (title, (1, pct))
+                let clock = app.timer.format_clock_text();
+                if app.timer.is_track() {
+                    let title = format!("⏱ {} · {} — tomatui", clock, app.active_context_label());
+                    (title, (3, 0))
+                } else {
+                    let pct = (app.timer.progress_ratio() * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8;
+                    let title = format!("{} · {} — tomatui", clock, app.active_context_label());
+                    (title, (1, pct))
+                }
             }
             TimerStatus::Paused => {
-                let (m, s) = app.timer.formatted_time();
-                let pct = (app.timer.progress_ratio() * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8;
-                let title = format!(
-                    "⏸ {:02}:{:02} · {} — tomatui",
-                    m,
-                    s,
-                    app.active_context_label()
-                );
+                let clock = app.timer.format_clock_text();
+                let pct = if app.timer.is_track() {
+                    0
+                } else {
+                    (app.timer.progress_ratio() * 100.0)
+                        .round()
+                        .clamp(0.0, 100.0) as u8
+                };
+                let title = format!("⏸ {} · {} — tomatui", clock, app.active_context_label());
                 (title, (4, pct))
             }
         }

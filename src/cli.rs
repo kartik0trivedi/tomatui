@@ -9,7 +9,7 @@ use clap_complete::Shell;
 use std::io::Read;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LaunchOptions {
     pub space: Option<String>,
     pub project: Option<String>,
@@ -19,6 +19,7 @@ pub struct LaunchOptions {
     pub batches: Option<u32>,
     pub autostart: bool,
     pub exit_on_done: bool,
+    pub track: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -67,6 +68,20 @@ pub enum Command {
         /// Exit TUI automatically when all batches finish
         #[arg(long)]
         exit_on_done: bool,
+    },
+    /// Start an open-ended count-up time tracking session in the TUI
+    Track {
+        /// Optional project name (auto-created if new)
+        project: Option<String>,
+        /// Optional space / group for the project
+        #[arg(long)]
+        space: Option<String>,
+        /// Activity within the project
+        #[arg(short = 'a', long = "activity")]
+        activity: Option<String>,
+        /// Open in standby mode instead of starting immediately
+        #[arg(long)]
+        no_autostart: bool,
     },
     /// Manage spaces (high-level groups above projects: teams, clients, orgs)
     Spaces {
@@ -306,6 +321,7 @@ pub enum SessionCmd {
 
 const KNOWN_SUBCOMMANDS: &[&str] = &[
     "start",
+    "track",
     "spaces",
     "projects",
     "activities",
@@ -432,16 +448,7 @@ pub enum CliDispatch {
 pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
     let json = cli.json;
     match cli.command {
-        None => Ok(CliDispatch::LaunchTui(LaunchOptions {
-            space: None,
-            project: None,
-            activity: None,
-            work_mins: None,
-            break_mins: None,
-            batches: None,
-            autostart: false,
-            exit_on_done: false,
-        })),
+        None => Ok(CliDispatch::LaunchTui(LaunchOptions::default())),
         Some(Command::Start {
             project,
             space,
@@ -460,6 +467,23 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
             batches,
             autostart: !no_autostart,
             exit_on_done,
+            track: false,
+        })),
+        Some(Command::Track {
+            project,
+            space,
+            activity,
+            no_autostart,
+        }) => Ok(CliDispatch::LaunchTui(LaunchOptions {
+            space,
+            project,
+            activity,
+            work_mins: None,
+            break_mins: None,
+            batches: None,
+            autostart: !no_autostart,
+            exit_on_done: false,
+            track: true,
         })),
         Some(Command::DbPath) => {
             let p = db.path().display().to_string();
@@ -1252,7 +1276,11 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
             {
                 "command": "tomatui start [PROJECT] [--space <SPACE>] [--activity <ACT>] [--duration <M>] [--batches <N>] [--break <M>]",
                 "shorthand": "tomatui PROJECT --25 --2",
-                "description": "Launch interactive TUI timer"
+                "description": "Launch interactive TUI countdown timer"
+            },
+            {
+                "command": "tomatui track [PROJECT] [--space <SPACE>] [--activity <ACT>] [--no-autostart]",
+                "description": "Launch interactive TUI in open-ended count-up Track mode"
             },
             {
                 "command": "tomatui live status|pause|resume|toggle|skip|stop|switch --json",
@@ -1316,6 +1344,7 @@ EOF
 - `tomatui export --format json|csv|ics [--space <SPACE>] [--project <PROJECT>]`
 
 ## Offline Calendar, Live Control & Completions
+- `tomatui track [PROJECT] [--space <SPACE>] [--activity <ACT>]` (launch open-ended count-up Track mode)
 - `tomatui calendar url [--json]` (local `127.0.0.1` ICS subscription URLs)
 - `tomatui calendar serve [--port 17420]` (standalone read-only ICS server)
 - `tomatui status --json` / `tomatui live pause|resume|toggle|skip|stop|switch --json`

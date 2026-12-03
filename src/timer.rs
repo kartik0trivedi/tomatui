@@ -54,6 +54,34 @@ impl TimerStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerMode {
+    #[default]
+    Countdown,
+    Track,
+}
+
+impl TimerMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Countdown => "timer",
+            Self::Track => "track",
+        }
+    }
+
+    pub fn is_track(&self) -> bool {
+        matches!(self, Self::Track)
+    }
+
+    pub fn toggle(&self) -> Self {
+        match self {
+            Self::Countdown => Self::Track,
+            Self::Track => Self::Countdown,
+        }
+    }
+}
+
 /// Data-carrying timer state machine: illegal states (like a running timer without a
 /// monotonic deadline, or a paused timer without remaining duration) are unrepresentable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +94,13 @@ pub enum TimerState {
     Paused {
         remaining: Duration,
         total: Duration,
+    },
+    RunningTrack {
+        started_at: Instant,
+        prior_elapsed: Duration,
+    },
+    PausedTrack {
+        elapsed: Duration,
     },
 }
 
@@ -109,6 +144,7 @@ pub enum TimerEvent {
 
 #[derive(Debug, Clone)]
 pub struct PomodoroTimer {
+    pub mode: TimerMode,
     pub phase: PomodoroPhase,
     pub state: TimerState,
     pub plan: SessionPlan,
@@ -123,6 +159,7 @@ impl PomodoroTimer {
 
     pub fn with_plan(plan: SessionPlan) -> Self {
         Self {
+            mode: TimerMode::Countdown,
             phase: PomodoroPhase::Work,
             state: TimerState::Idle,
             plan,
@@ -130,18 +167,41 @@ impl PomodoroTimer {
         }
     }
 
+    pub fn is_track(&self) -> bool {
+        self.mode.is_track()
+    }
+
+    pub fn set_mode(&mut self, mode: TimerMode) {
+        if matches!(self.state, TimerState::Idle) {
+            self.mode = mode;
+            self.phase = PomodoroPhase::Work;
+            self.current_batch = 1;
+        }
+    }
+
+    pub fn toggle_mode(&mut self) {
+        self.set_mode(self.mode.toggle());
+    }
+
     pub fn status(&self) -> TimerStatus {
         match self.state {
             TimerState::Idle => TimerStatus::Idle,
-            TimerState::Running { .. } => TimerStatus::Running,
-            TimerState::Paused { .. } => TimerStatus::Paused,
+            TimerState::Running { .. } | TimerState::RunningTrack { .. } => TimerStatus::Running,
+            TimerState::Paused { .. } | TimerState::PausedTrack { .. } => TimerStatus::Paused,
         }
     }
 
     pub fn total_duration(&self) -> Duration {
         match self.state {
-            TimerState::Idle => Duration::from_secs(u64::from(self.plan.work_mins) * 60),
+            TimerState::Idle => {
+                if self.mode.is_track() {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(u64::from(self.plan.work_mins) * 60)
+                }
+            }
             TimerState::Running { total, .. } | TimerState::Paused { total, .. } => total,
+            TimerState::RunningTrack { .. } | TimerState::PausedTrack { .. } => Duration::ZERO,
         }
     }
 
@@ -154,6 +214,7 @@ impl PomodoroTimer {
             TimerState::Idle => self.total_duration(),
             TimerState::Running { deadline, .. } => deadline.saturating_duration_since(now),
             TimerState::Paused { remaining, .. } => remaining,
+            TimerState::RunningTrack { .. } | TimerState::PausedTrack { .. } => Duration::ZERO,
         }
     }
 
@@ -173,13 +234,42 @@ impl PomodoroTimer {
     }
 
     pub fn elapsed_at(&self, now: Instant) -> Duration {
-        let total = self.total_duration();
-        let rem = self.time_remaining_at(now);
-        total.saturating_sub(rem)
+        match self.state {
+            TimerState::Idle => Duration::ZERO,
+            TimerState::Running { .. } | TimerState::Paused { .. } => {
+                let total = self.total_duration();
+                let rem = self.time_remaining_at(now);
+                total.saturating_sub(rem)
+            }
+            TimerState::RunningTrack {
+                started_at,
+                prior_elapsed,
+            } => prior_elapsed + now.saturating_duration_since(started_at),
+            TimerState::PausedTrack { elapsed } => elapsed,
+        }
     }
 
     pub fn elapsed_secs(&self) -> u32 {
         self.elapsed_at(Instant::now()).as_secs() as u32
+    }
+
+    /// Seconds to display on the main clock: elapsed in Track mode, remaining in Timer mode.
+    pub fn display_secs(&self) -> u32 {
+        if self.mode.is_track() {
+            self.elapsed_secs()
+        } else {
+            self.time_remaining_secs()
+        }
+    }
+
+    /// Formats the active clock as `MM:SS` under 60 minutes, or `H:MM:SS` at 60+ minutes.
+    pub fn format_clock_text(&self) -> String {
+        let secs = self.display_secs();
+        if secs >= 3600 {
+            format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+        } else {
+            format!("{:02}:{:02}", secs / 60, secs % 60)
+        }
     }
 
     pub fn set_plan(&mut self, plan: SessionPlan) {
@@ -199,11 +289,18 @@ impl PomodoroTimer {
             TimerState::Idle => {
                 self.phase = PomodoroPhase::Work;
                 self.current_batch = 1;
-                let total = Duration::from_secs(u64::from(self.plan.work_mins) * 60);
-                self.state = TimerState::Running {
-                    deadline: now + total,
-                    total,
-                };
+                if self.mode.is_track() {
+                    self.state = TimerState::RunningTrack {
+                        started_at: now,
+                        prior_elapsed: Duration::ZERO,
+                    };
+                } else {
+                    let total = Duration::from_secs(u64::from(self.plan.work_mins) * 60);
+                    self.state = TimerState::Running {
+                        deadline: now + total,
+                        total,
+                    };
+                }
             }
             TimerState::Paused { remaining, total } => {
                 self.state = TimerState::Running {
@@ -211,7 +308,13 @@ impl PomodoroTimer {
                     total,
                 };
             }
-            TimerState::Running { .. } => {}
+            TimerState::PausedTrack { elapsed } => {
+                self.state = TimerState::RunningTrack {
+                    started_at: now,
+                    prior_elapsed: elapsed,
+                };
+            }
+            TimerState::Running { .. } | TimerState::RunningTrack { .. } => {}
         }
     }
 
@@ -220,9 +323,19 @@ impl PomodoroTimer {
     }
 
     pub fn pause_at(&mut self, now: Instant) {
-        if let TimerState::Running { deadline, total } = self.state {
-            let remaining = deadline.saturating_duration_since(now);
-            self.state = TimerState::Paused { remaining, total };
+        match self.state {
+            TimerState::Running { deadline, total } => {
+                let remaining = deadline.saturating_duration_since(now);
+                self.state = TimerState::Paused { remaining, total };
+            }
+            TimerState::RunningTrack {
+                started_at,
+                prior_elapsed,
+            } => {
+                let elapsed = prior_elapsed + now.saturating_duration_since(started_at);
+                self.state = TimerState::PausedTrack { elapsed };
+            }
+            _ => {}
         }
     }
 
@@ -231,11 +344,20 @@ impl PomodoroTimer {
     }
 
     pub fn resume_at(&mut self, now: Instant) {
-        if let TimerState::Paused { remaining, total } = self.state {
-            self.state = TimerState::Running {
-                deadline: now + remaining,
-                total,
-            };
+        match self.state {
+            TimerState::Paused { remaining, total } => {
+                self.state = TimerState::Running {
+                    deadline: now + remaining,
+                    total,
+                };
+            }
+            TimerState::PausedTrack { elapsed } => {
+                self.state = TimerState::RunningTrack {
+                    started_at: now,
+                    prior_elapsed: elapsed,
+                };
+            }
+            _ => {}
         }
     }
 
@@ -245,8 +367,8 @@ impl PomodoroTimer {
 
     pub fn toggle_pause_at(&mut self, now: Instant) {
         match self.state {
-            TimerState::Running { .. } => self.pause_at(now),
-            TimerState::Paused { .. } => self.resume_at(now),
+            TimerState::Running { .. } | TimerState::RunningTrack { .. } => self.pause_at(now),
+            TimerState::Paused { .. } | TimerState::PausedTrack { .. } => self.resume_at(now),
             TimerState::Idle => self.start_at(now),
         }
     }
@@ -270,7 +392,9 @@ impl PomodoroTimer {
         const MIN_REMAINING: Duration = Duration::from_secs(60);
 
         match self.state {
-            TimerState::Idle => false,
+            TimerState::Idle | TimerState::RunningTrack { .. } | TimerState::PausedTrack { .. } => {
+                false
+            }
             TimerState::Running { deadline, total } => {
                 let rem = deadline.saturating_duration_since(now);
                 if delta_secs >= 0 {
@@ -584,5 +708,37 @@ mod tests {
         assert_eq!(timer.current_batch, 2);
         assert_eq!(timer.status(), TimerStatus::Paused);
         assert_eq!(timer.time_remaining_at(t2), Duration::from_secs(1500));
+    }
+
+    #[test]
+    fn test_track_mode_start_pause_resume_and_hms() {
+        let cfg = Config::default();
+        let mut timer = PomodoroTimer::with_plan(SessionPlan::new(25, 5, 1));
+        timer.set_mode(TimerMode::Track);
+        assert!(timer.is_track());
+        assert_eq!(timer.format_clock_text(), "00:00");
+
+        let t0 = Instant::now();
+        timer.start_at(t0);
+        assert_eq!(timer.status(), TimerStatus::Running);
+        assert!(timer
+            .tick_at(t0 + Duration::from_secs(4000), &cfg)
+            .is_none());
+        assert!(!timer.adjust_remaining_at(t0, 300));
+
+        // Pause after 75s
+        let t1 = t0 + Duration::from_secs(75);
+        timer.pause_at(t1);
+        assert_eq!(timer.status(), TimerStatus::Paused);
+        assert_eq!(
+            timer.elapsed_at(t1 + Duration::from_secs(500)),
+            Duration::from_secs(75)
+        );
+
+        // Resume and run another 3540s -> 3615s total = 1:00:15
+        let t2 = t1 + Duration::from_secs(500);
+        timer.resume_at(t2);
+        let t3 = t2 + Duration::from_secs(3540);
+        assert_eq!(timer.elapsed_at(t3), Duration::from_secs(3615));
     }
 }

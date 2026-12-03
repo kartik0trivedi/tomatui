@@ -7,7 +7,7 @@ use crate::db::{
 };
 use crate::ids::{ActivityId, ProjectId, SessionId};
 use crate::ipc::{IpcRequest, IpcResponse, LiveStatus};
-use crate::timer::{PomodoroPhase, PomodoroTimer, SessionPlan, TimerEvent, TimerStatus};
+use crate::timer::{PomodoroPhase, PomodoroTimer, SessionPlan, TimerEvent, TimerMode, TimerStatus};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use std::io::{stdout, Write};
@@ -102,6 +102,8 @@ pub struct ClickTargets {
     pub tab_history: Rect,
     pub tab_stats: Rect,
     pub tab_settings: Rect,
+    pub opening_mode_timer_btn: Rect,
+    pub opening_mode_track_btn: Rect,
     pub opening_project_row: Rect,
     pub opening_plan_row: Rect,
     pub opening_start_btn: Rect,
@@ -184,7 +186,10 @@ impl App {
         let break_mins = launch.break_mins.unwrap_or(config.short_break_mins);
         let batches = launch.batches.unwrap_or(1);
         let plan = SessionPlan::new(work_mins, break_mins, batches);
-        let timer = PomodoroTimer::with_plan(plan);
+        let mut timer = PomodoroTimer::with_plan(plan);
+        if launch.track {
+            timer.set_mode(TimerMode::Track);
+        }
 
         let (active_project, active_activity) = if let Some(name) = launch.project.as_deref() {
             let proj = db
@@ -385,10 +390,12 @@ impl App {
             .round()
             .clamp(0.0, 100.0) as u8;
         LiveStatus {
+            mode: self.timer.mode.as_str().to_string(),
             status: self.timer.status().as_str().to_string(),
             phase: self.timer.phase,
             current_batch: self.timer.current_batch,
             total_batches: self.timer.plan.batches,
+            elapsed_secs: self.timer.elapsed_secs(),
             remaining_secs: self.timer.time_remaining_secs(),
             total_secs: self.timer.total_duration_secs(),
             progress_pct: pct,
@@ -454,15 +461,42 @@ impl App {
 
     fn open_work_session_row(&mut self, source: &str) {
         self.reset_active_telemetry();
+        let is_track = self.timer.is_track();
+        let resolved_source = if is_track {
+            if source == "tui" {
+                "track".to_string()
+            } else {
+                format!("track_{}", source)
+            }
+        } else {
+            source.to_string()
+        };
+        let planned_mins = if is_track {
+            0
+        } else {
+            self.timer.plan.work_mins
+        };
         let meta = SessionStartMeta {
-            source: source.to_string(),
-            batch_id: self.current_batch_id.clone(),
-            batch_index: Some(self.timer.current_batch),
-            batch_total: Some(self.timer.plan.batches),
+            source: resolved_source,
+            batch_id: if is_track {
+                None
+            } else {
+                self.current_batch_id.clone()
+            },
+            batch_index: if is_track {
+                None
+            } else {
+                Some(self.timer.current_batch)
+            },
+            batch_total: if is_track {
+                None
+            } else {
+                Some(self.timer.plan.batches)
+            },
         };
         if let Ok(rec) = self.db.start_session_with_meta(
             PomodoroPhase::Work,
-            self.timer.plan.work_mins,
+            planned_mins,
             self.active_project.as_ref().map(|p| &p.id),
             self.active_activity.as_ref().map(|a| &a.id),
             &self.active_note,
@@ -614,6 +648,13 @@ impl App {
                 }
             }
             IpcRequest::Skip => {
+                if self.timer.is_track() {
+                    return IpcResponse {
+                        ok: false,
+                        message: Some("Skip is not available in Track mode (use stop)".to_string()),
+                        live: Some(self.live_status()),
+                    };
+                }
                 if self.timer.status() != TimerStatus::Idle {
                     let (_, spent, batch_done) = self.timer.skip(&self.config);
                     if let Some(sid) = self.active_session_id.take() {
@@ -734,17 +775,28 @@ impl App {
 
     pub fn stop_active_session(&mut self) {
         let phase = self.timer.phase;
+        let is_track = self.timer.is_track();
         let spent = self.timer.stop_to_idle();
         self.current_batch_id = None;
         if let Some(sid) = self.active_session_id.take() {
             let status = if spent >= 60 {
-                SessionStatus::Partial
+                if is_track {
+                    SessionStatus::Completed
+                } else {
+                    SessionStatus::Partial
+                }
             } else {
                 SessionStatus::Skipped
             };
             let meta = self.take_finish_meta();
             let _ = self.db.finish_session_with_meta(&sid, status, spent, &meta);
-            if phase == PomodoroPhase::Work {
+            if is_track {
+                if spent >= 60 {
+                    self.set_status(format!("Saved {}m tracked session", (spent + 30) / 60));
+                } else {
+                    self.set_status("Stopped tracking (<1m skipped)");
+                }
+            } else if phase == PomodoroPhase::Work {
                 self.set_status(format!(
                     "Stopped ({}m logged as {})",
                     (spent + 30) / 60,
@@ -1010,12 +1062,20 @@ impl App {
             match self.active_tab {
                 ActiveTab::Timer => {
                     if self.timer.status() == TimerStatus::Idle {
-                        if hit(self.click_targets.opening_project_row) {
+                        if hit(self.click_targets.opening_mode_timer_btn) {
+                            self.timer.set_mode(TimerMode::Countdown);
+                        } else if hit(self.click_targets.opening_mode_track_btn) {
+                            self.timer.set_mode(TimerMode::Track);
+                        } else if hit(self.click_targets.opening_project_row) {
                             self.opening_focus = 0;
                             self.open_context_picker(None);
                         } else if hit(self.click_targets.opening_plan_row) {
                             self.opening_focus = 1;
-                            self.open_plan_modal();
+                            if self.timer.is_track() {
+                                self.timer.toggle_mode();
+                            } else {
+                                self.open_plan_modal();
+                            }
                         } else if hit(self.click_targets.opening_start_btn) {
                             self.opening_focus = 2;
                             self.start_focus_session();
@@ -1200,7 +1260,13 @@ impl App {
                     self.opening_focus = (self.opening_focus + 1).min(2);
                 }
                 KeyCode::Char('p') => self.open_context_picker(None),
-                KeyCode::Char('t') => self.open_plan_modal(),
+                KeyCode::Char('m') => {
+                    self.timer.toggle_mode();
+                }
+                KeyCode::Char('t') => {
+                    self.timer.set_mode(TimerMode::Countdown);
+                    self.open_plan_modal();
+                }
                 KeyCode::Char('n') => {
                     self.modal_field_selected = false;
                     self.modal = ModalState::NoteEditor {
@@ -1210,7 +1276,13 @@ impl App {
                 KeyCode::Char(' ') => self.start_focus_session(),
                 KeyCode::Enter => match self.opening_focus {
                     0 => self.open_context_picker(None),
-                    1 => self.open_plan_modal(),
+                    1 => {
+                        if self.timer.is_track() {
+                            self.timer.toggle_mode();
+                        } else {
+                            self.open_plan_modal();
+                        }
+                    }
                     _ => self.start_focus_session(),
                 },
                 _ => {}
@@ -1220,7 +1292,7 @@ impl App {
                 KeyCode::Char(' ') => {
                     self.toggle_timer_pause("tui");
                 }
-                KeyCode::Char('s') => {
+                KeyCode::Char('s') if !self.timer.is_track() => {
                     let (_, spent, batch_done) = self.timer.skip(&self.config);
                     if let Some(sid) = self.active_session_id.take() {
                         let meta = self.take_finish_meta();

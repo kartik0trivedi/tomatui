@@ -62,6 +62,7 @@ fn build_seeded_app() -> App {
             batches: Some(2),
             autostart: false,
             exit_on_done: false,
+            track: false,
         },
     )
 }
@@ -223,6 +224,7 @@ fn test_combobox_type_to_filter_and_arrow_select_in_context_picker_and_item_edit
             batches: Some(1),
             autostart: false,
             exit_on_done: false,
+            track: false,
         },
     );
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -465,4 +467,61 @@ fn test_app_passive_telemetry_lifecycle() {
             "Missing telemetry event '{expected}' in {types:?}"
         );
     }
+}
+
+#[test]
+fn test_track_mode_toggle_osc_ipc_history_and_recovery() {
+    let mut app = build_seeded_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+    // 1. Opening View shows "1 Time" and "[ Timer │ Track ]"; pressing 'm' switches to Track mode
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let timer_opening = buffer_to_lines(&terminal).join("\n");
+    assert!(timer_opening.contains("1 Time"));
+    assert!(timer_opening.contains("Timer"));
+    assert!(timer_opening.contains("Track"));
+    assert!(timer_opening.contains("Start Focus"));
+
+    app.on_key(key(KeyCode::Char('m')));
+    assert!(app.timer.is_track());
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let track_opening = buffer_to_lines(&terminal).join("\n");
+    assert!(track_opening.contains("Track · Count up"));
+    assert!(track_opening.contains("Start Tracking"));
+
+    // 2. Start tracking: OSC 0 has ⏱, OSC 9;4 is indeterminate (state 3), IPC reports mode="track"
+    app.on_key(key(KeyCode::Enter));
+    let sid = app.active_session_id.clone().expect("track session id");
+    let (title, (osc_state, _)) = TermOsc::compute_state(&app);
+    assert!(title.starts_with('⏱'), "Expected ⏱ OSC title, got: {title}");
+    assert_eq!(osc_state, 3);
+
+    let live = app.handle_ipc(IpcRequest::Status).live.unwrap();
+    assert_eq!(live.mode, "track");
+    assert_eq!(live.status, "running");
+
+    // Skip is rejected cleanly in Track mode
+    let skip_resp = app.handle_ipc(IpcRequest::Skip);
+    assert!(!skip_resp.ok);
+
+    // Active Track view renders cleanly at 80x24
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let active_track = buffer_to_lines(&terminal).join("\n");
+    assert!(active_track.contains("Tracking · Count up"));
+    assert!(active_track.contains("Started at "));
+    assert!(active_track.contains("Esc · Save"));
+
+    // Stop and verify History shows "track" badge
+    app.on_key(key(KeyCode::Esc));
+    let rec = app.db.get_session_by_id(sid.as_str()).unwrap().unwrap();
+    assert!(rec.is_track());
+    assert_eq!(rec.planned_mins, 0);
+
+    app.on_key(key(KeyCode::Char('3'))); // History tab
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let hist = buffer_to_lines(&terminal).join("\n");
+    assert!(
+        hist.contains("track"),
+        "Expected 'track' badge in History:\n{hist}"
+    );
 }

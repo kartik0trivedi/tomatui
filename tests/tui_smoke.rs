@@ -27,6 +27,7 @@ fn test_all_views_and_modals_render_without_panic() {
             batches: Some(2),
             autostart: false,
             exit_on_done: false,
+            track: false,
         },
     );
 

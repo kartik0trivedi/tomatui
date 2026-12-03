@@ -1072,7 +1072,10 @@ impl App {
                         } else if hit(self.click_targets.opening_plan_row) {
                             self.opening_focus = 1;
                             if self.timer.is_track() {
-                                self.timer.toggle_mode();
+                                self.modal_field_selected = false;
+                                self.modal = ModalState::NoteEditor {
+                                    buf: self.active_note.clone(),
+                                };
                             } else {
                                 self.open_plan_modal();
                             }
@@ -1278,7 +1281,10 @@ impl App {
                     0 => self.open_context_picker(None),
                     1 => {
                         if self.timer.is_track() {
-                            self.timer.toggle_mode();
+                            self.modal_field_selected = false;
+                            self.modal = ModalState::NoteEditor {
+                                buf: self.active_note.clone(),
+                            };
                         } else {
                             self.open_plan_modal();
                         }

@@ -116,7 +116,7 @@ fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     ]);
     f.render_widget(Paragraph::new(proj_line), proj_rect);
 
-    // Plan / Mode row
+    // Plan (Timer mode) or Note (Track mode) row
     let plan_rect = Rect::new(row_x, v[7].y, row_w, 1);
     app.click_targets.opening_plan_row = plan_rect;
     let plan_bg = if app.opening_focus == 1 {
@@ -124,20 +124,26 @@ fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     } else {
         theme.bg
     };
-    let (row_key, plan_label, shortcut_hint) = if is_track {
-        ("  Mode      ", "Track · Count up".to_string(), " (m)  ")
+    let (row_key, plan_label, shortcut_hint, val_muted) = if is_track {
+        if app.active_note.is_empty() {
+            ("  Note      ", "(optional)".to_string(), " (n)  ", true)
+        } else {
+            ("  Note      ", app.active_note.clone(), " (n)  ", false)
+        }
     } else {
-        ("  Plan      ", app.timer.plan.label(), " (t)  ")
+        ("  Plan      ", app.timer.plan.label(), " (t)  ", false)
+    };
+    let val_style = if val_muted {
+        Style::default().fg(theme.muted).bg(plan_bg)
+    } else {
+        Style::default()
+            .fg(theme.fg)
+            .bg(plan_bg)
+            .add_modifier(Modifier::BOLD)
     };
     let plan_line = Line::from(vec![
         Span::styled(row_key, Style::default().fg(theme.muted).bg(plan_bg)),
-        Span::styled(
-            format!("{:<29}", truncate(&plan_label, 29)),
-            Style::default()
-                .fg(theme.fg)
-                .bg(plan_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!("{:<29}", truncate(&plan_label, 29)), val_style),
         Span::styled(shortcut_hint, Style::default().fg(theme.muted).bg(plan_bg)),
     ]);
     f.render_widget(Paragraph::new(plan_line), plan_rect);

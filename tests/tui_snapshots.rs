@@ -486,7 +486,8 @@ fn test_track_mode_toggle_osc_ipc_history_and_recovery() {
     assert!(app.timer.is_track());
     terminal.draw(|f| ui::render(f, &mut app)).unwrap();
     let track_opening = buffer_to_lines(&terminal).join("\n");
-    assert!(track_opening.contains("Track · Count up"));
+    assert!(track_opening.contains("Note"));
+    assert!(track_opening.contains("(n)"));
     assert!(track_opening.contains("Start Tracking"));
 
     // 2. Start tracking: OSC 0 has ⏱, OSC 9;4 is indeterminate (state 3), IPC reports mode="track"

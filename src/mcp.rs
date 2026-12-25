@@ -317,6 +317,49 @@ pub fn tool_definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "get_goals",
+            "Goals and progress",
+            "Daily/weekly goals with live progress (includes the running TUI session). Answers 'am I on track today?'.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
+            "set_goal",
+            "Add or update a goal",
+            "Create a goal, or update the goal with `id`. Target is focus time (90m, 4h, 2h30m) or, with metric=pomodoros, a count.",
+            json!({
+                "id": s("Existing goal id to update (omit to create)"),
+                "period": { "type": "string", "enum": ["daily", "weekly"] },
+                "metric": { "type": "string", "enum": ["focus_mins", "pomodoros"], "description": "Default focus_mins" },
+                "target": s("e.g. '4h', '90m', or '8' for pomodoros"),
+                "space": s("Only count this Space"),
+                "project": s("Only count this project"),
+                "enabled": { "type": "boolean" }
+            }),
+            &["period", "target"],
+            false,
+        ),
+        tool(
+            "remove_goal",
+            "Remove a goal",
+            "Delete a goal by id or unique id prefix.",
+            json!({ "id": s("Goal id or prefix") }),
+            &["id"],
+            false,
+        ),
+        tool(
+            "get_insights",
+            "Focus insights",
+            "Focus quality (paused vs focused, completion rate), peak focus hours, and estimate accuracy for a range. Each insight reports have/need when data is insufficient.",
+            json!({
+                "range": { "type": "string", "enum": ["today", "week", "month", "year", "all"], "description": "Default week" },
+                "space": s("Space name"), "project": s("Project name")
+            }),
+            &[],
+            true,
+        ),
+        tool(
             "create_backup",
             "Back up database",
             "Write a timestamped SQLite snapshot into the backups folder next to the database.",
@@ -489,7 +532,81 @@ pub fn call_tool(db: &Database, name: &str, args: &Map<String, Value>) -> Result
                     &str_arg(args, "notes").unwrap_or_default(),
                 )
                 .map_err(db_err)?;
-            serde_json::to_value(rec).map_err(|e| e.to_string())
+            let reached =
+                crate::goals::check_and_record(db, crate::goals::live_work_via_ipc(db).as_ref());
+            Ok(json!({ "session": rec, "goals_reached": reached }))
+        }
+        "get_goals" => {
+            let live = crate::goals::live_work_via_ipc(db);
+            let progress = crate::goals::progress_all(db, live.as_ref());
+            crate::goals::record_newly_reached(db, &progress);
+            let week_start = db.load_config().week_start;
+            Ok(json!({ "week_start": crate::goals::weekday_name(week_start), "goals": progress }))
+        }
+        "set_goal" => {
+            use crate::goals::{Goal, Metric, Period, Scope};
+            let period = Period::parse(&req_str(args, "period")?)
+                .ok_or("'period' must be daily or weekly")?;
+            let metric = match str_arg(args, "metric").as_deref() {
+                None | Some("focus_mins") => Metric::FocusMins,
+                Some("pomodoros") => Metric::Pomodoros,
+                Some(other) => return Err(format!("Unknown metric '{}'", other)),
+            };
+            let target = crate::goals::parse_target(metric, &req_str(args, "target")?)?;
+            let scope = match (str_arg(args, "space"), str_arg(args, "project")) {
+                (Some(_), Some(_)) => {
+                    return Err("Give either 'space' or 'project', not both".to_string())
+                }
+                (Some(sp), None) => Scope::Space(sp),
+                (None, Some(p)) => Scope::Project(p),
+                (None, None) => Scope::All,
+            };
+            let mut list = db.load_goals();
+            let goal = match str_arg(args, "id") {
+                Some(id) => {
+                    let idx = crate::goals::find_goal_index(&list, &id)?;
+                    let g = &mut list[idx];
+                    g.period = period;
+                    g.metric = metric;
+                    g.target = target;
+                    g.scope = scope;
+                    if let Some(e) = args.get("enabled").and_then(Value::as_bool) {
+                        g.enabled = e;
+                    }
+                    g.clone()
+                }
+                None => {
+                    let mut g = Goal::new(period, metric, target, scope);
+                    if let Some(e) = args.get("enabled").and_then(Value::as_bool) {
+                        g.enabled = e;
+                    }
+                    list.push(g.clone());
+                    g
+                }
+            };
+            db.save_goals(&list).map_err(db_err)?;
+            Ok(json!({ "goal": goal, "description": goal.describe() }))
+        }
+        "remove_goal" => {
+            let mut list = db.load_goals();
+            let idx = crate::goals::find_goal_index(&list, &req_str(args, "id")?)?;
+            let removed = list.remove(idx);
+            db.save_goals(&list).map_err(db_err)?;
+            Ok(json!({ "removed": removed }))
+        }
+        "get_insights" => {
+            let range = str_arg(args, "range").unwrap_or_else(|| "week".to_string());
+            let r = StatsRange::parse_user(&range).ok_or_else(|| {
+                format!("Invalid range '{}'. Use today|week|month|year|all.", range)
+            })?;
+            let report = crate::insights::build(
+                db,
+                r,
+                str_arg(args, "space").as_deref(),
+                str_arg(args, "project").as_deref(),
+            )
+            .map_err(db_err)?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
         }
         "add_project" => {
             let proj = db
@@ -630,6 +747,54 @@ mod tests {
         assert_eq!(r["result"]["isError"], true);
         let r = tool("get_stats", json!({"range":"all"}));
         assert_eq!(r["result"]["isError"], false);
+    }
+
+    #[test]
+    fn test_goal_tools() {
+        let db = Database::open_in_memory().unwrap();
+        let tool = |name: &str, args: Value| {
+            let r = call(
+                &db,
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
+            );
+            let text = r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (r["result"]["isError"].as_bool().unwrap(), text)
+        };
+        let (err, text) = tool("set_goal", json!({"period":"daily","target":"30m"}));
+        assert!(!err, "{}", text);
+        let id = serde_json::from_str::<Value>(&text).unwrap()["goal"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (err, text) = tool("log_session", json!({"mins":25}));
+        assert!(!err);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["goals_reached"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let (_, text) = tool("log_session", json!({"mins":10}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["goals_reached"][0]["goal"]["id"],
+            id
+        );
+
+        let (_, text) = tool("get_goals", json!({}));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["goals"][0]["progress"], 35);
+        assert_eq!(v["goals"][0]["reached"], true);
+
+        assert!(tool("set_goal", json!({"period":"daily","target":"8","metric":"pomodoros","space":"A","project":"B"})).0);
+        assert!(tool("set_goal", json!({"period":"monthly","target":"1h"})).0);
+        assert!(!tool("remove_goal", json!({"id": id})).0);
+        assert!(tool("remove_goal", json!({"id": id})).0);
+        assert!(!tool("get_insights", json!({"range":"month"})).0);
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 
 fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let is_track = app.timer.is_track();
+    let goal_gap = if app.primary_goal().is_some() { 3 } else { 2 };
     let digit_lines: Vec<Line> = render_bold_duration(app.timer.display_secs())
         .into_iter()
         .map(|l| Line::from(Span::styled(l, Style::default().fg(theme.fg))))
@@ -29,17 +30,17 @@ fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let v = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(1),    // Top breathing room
-            Constraint::Length(1), // Mode pill: [ Timer │ Track ]
-            Constraint::Length(1), // Small gap
-            Constraint::Length(5), // Bold geometric numerals
-            Constraint::Length(2), // Gap
-            Constraint::Length(1), // Project row
-            Constraint::Length(1), // Small gap
-            Constraint::Length(1), // Plan / Mode row
-            Constraint::Length(2), // Gap
-            Constraint::Length(1), // Start CTA button
-            Constraint::Min(1),    // Bottom breathing room
+            Constraint::Min(1),           // Top breathing room
+            Constraint::Length(1),        // Mode pill: [ Timer │ Track ]
+            Constraint::Length(1),        // Small gap
+            Constraint::Length(5),        // Bold geometric numerals
+            Constraint::Length(2),        // Gap
+            Constraint::Length(1),        // Project row
+            Constraint::Length(1),        // Small gap
+            Constraint::Length(1),        // Plan / Mode row
+            Constraint::Length(goal_gap), // Gap (+ primary goal line)
+            Constraint::Length(1),        // Start CTA button
+            Constraint::Min(1),           // Bottom breathing room
         ])
         .split(area);
 
@@ -157,6 +158,7 @@ fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     };
     let btn_w = btn_text.chars().count() as u16;
     let btn_x = area.x + (area.width.saturating_sub(btn_w)) / 2;
+    render_goal_line(f, app, theme, Rect::new(area.x, v[8].y + 1, area.width, 1));
     let btn_rect = Rect::new(btn_x, v[9].y, btn_w, 1);
     app.click_targets.opening_start_btn = btn_rect;
     let btn_style = if app.opening_focus == 2 {
@@ -174,6 +176,7 @@ fn render_opening(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 }
 
 fn render_active(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    let goal_gap = if app.primary_goal().is_some() { 3 } else { 2 };
     let phase_color = match app.timer.phase {
         PomodoroPhase::Work => theme.work,
         PomodoroPhase::ShortBreak => theme.short_break,
@@ -183,15 +186,15 @@ fn render_active(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let v = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // Quiet status strip
-            Constraint::Min(1),    // Top breathing room
-            Constraint::Length(5), // Bold geometric numerals
-            Constraint::Length(2), // Gap
+            Constraint::Length(1),        // Quiet status strip
+            Constraint::Min(1),           // Top breathing room
+            Constraint::Length(5),        // Bold geometric numerals
+            Constraint::Length(2),        // Gap
             Constraint::Length(1), // Single clean progress line + batch sequence (no redundant time remaining)
             Constraint::Length(2), // Gap
             Constraint::Length(1), // Project / Activity
             Constraint::Length(1), // Note
-            Constraint::Length(2), // Gap
+            Constraint::Length(goal_gap), // Gap (+ primary goal line)
             Constraint::Length(1), // Clickable Pause / Stop buttons
             Constraint::Min(1),    // Bottom breathing room
         ])
@@ -370,6 +373,7 @@ fn render_active(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let total_w = pause_lbl.chars().count() as u16 + gap + stop_lbl.chars().count() as u16;
     let start_x = area.x + (area.width.saturating_sub(total_w)) / 2;
 
+    render_goal_line(f, app, theme, Rect::new(area.x, v[8].y + 1, area.width, 1));
     let pause_rect = Rect::new(start_x, v[9].y, pause_lbl.chars().count() as u16, 1);
     let stop_rect = Rect::new(
         start_x + pause_rect.width + gap,
@@ -423,4 +427,38 @@ fn truncate(s: &str, max: usize) -> String {
         out.push('…');
         out
     }
+}
+
+/// Centered "Today  ▰▰▰▰▱▱▱▱  2h 30m / 4h  62%" line for the primary goal.
+fn render_goal_line(f: &mut Frame, app: &App, theme: &Theme, rect: Rect) {
+    let Some(p) = app.primary_goal() else {
+        return;
+    };
+    let color = if p.reached { theme.success } else { theme.work };
+    let bar_w = (rect.width as usize).saturating_sub(40).clamp(8, 16);
+    let mut spans = vec![
+        Span::styled(
+            format!("{}  ", p.period_label),
+            Style::default().fg(theme.muted),
+        ),
+        Span::styled(
+            crate::ui::segment_bar(p.pct, bar_w),
+            Style::default().fg(color),
+        ),
+        Span::styled(format!("  {}", p.fraction()), Style::default().fg(theme.fg)),
+    ];
+    spans.push(if p.reached {
+        Span::styled(
+            "  ✓",
+            Style::default()
+                .fg(theme.success)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(format!("  ({}%)", p.pct), Style::default().fg(theme.muted))
+    });
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).alignment(ratatui::layout::Alignment::Center),
+        rect,
+    );
 }

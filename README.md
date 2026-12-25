@@ -13,11 +13,12 @@ A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed
 
 ## Features
 
-- **Minimalist TUI**: Bold geometric half-block numerals (automatically switching `MM:SS` → `H:MM:SS` at 60+ minutes), smooth 8× sub-cell progress bar, mouse + keyboard navigation (`1–4` or `T/P/H/S` for tabs, `,` for Settings, `Esc` to return), and 18 built-in 24-bit RGB themes.
+- **Minimalist TUI**: Bold geometric half-block numerals (automatically switching `MM:SS` → `H:MM:SS` at 60+ minutes), smooth 8× sub-cell progress bar, mouse + keyboard navigation (`1–5` or `T/P/H/S/G` for tabs, `,` for Settings, `Esc` to return), and 18 built-in 24-bit RGB themes.
 - **Timer & Track Modes**: Switch in one keystroke (`m` or clicking `[ Timer │ Track ]`) between structured Pomodoro countdown plans (`25m × 1`, `25m × 2`, `50m × 2`, or custom `t` plans with live ±5m `+`/`-`) and open-ended count-up **Track** mode (`tomatui track`).
 - **Spaces → Projects → Activities → Editable Sessions**: Organize work with optional high-level Spaces (clients, teams, orgs), Projects, and Activities; live type-to-filter comboboxes and select-on-focus inputs in modals; filter History & Stats by Space (`←→`); start immediately (even unassigned), edit any live or historical session later, or log missed/retroactive sessions (`a` in History).
 - **Quick-Launch CLI, Live IPC & Agent Telemetry**: Launch countdown batches (`tomatui backend-api --25 --2`) or Track mode (`tomatui track backend-api`), inspect or steer a running TUI via local Unix socket (`tomatui status`, `tomatui live pause|resume|skip|stop|switch`), query rich local-only lifecycle telemetry (`tomatui events --json`), generate shell completions (`tomatui completions`), and let AI agents analyze sessions via `--json`.
 - **Local Calendar Sync (iCalendar / ICS)**: Export `.ics` files (`tomatui export --format ics`) or enable the opt-in read-only `127.0.0.1` ICS subscription feed (`tomatui calendar serve` or `, Settings` → **Local Calendar Feed**) for Apple Calendar, Outlook, and Thunderbird — including per-Space feeds.
+- **Goals & Insights**: Set daily or weekly goals (focus time or pomodoros; everything, one Space, or one project) on the **`5 Goals`** tab and watch live progress on the Time tab. Press `i` in Stats for **Insights**: focus quality, peak focus hours, and how your estimates compare to reality.
 - **MCP Server, Hooks & Backups**: Plug `tomatui mcp` into Claude or any MCP client, run your own shell commands on lifecycle events (`tomatui hooks`), and keep daily SQLite snapshots with one-command restore (`tomatui backup`).
 - **Zero-Asset Audio & Terminal Alerts**: Pure in-memory synthesized PCM16 chimes, native desktop notifications, plus **OSC 0** live window titles and **OSC 9;4** native terminal progress bars.
 
@@ -169,9 +170,34 @@ tomatui db-path
 tomatui completions zsh > ~/.zfunc/_tomatui
 ```
 
+## Goals & Insights
+
+**Goals** (tab `5` / `G`): press `a` to add a goal, `e`/`Enter` to edit, `Space` to pause, and `d` twice to delete.
+- A goal is **daily** or **weekly**, measured in **focus time** (`90m`, `4h`, `2h30m`) or **completed pomodoros**.
+- It can count all work, one Space, or one project.
+- Weeks start on Monday; change it in `, Settings` → **Week Starts On**.
+- Progress includes the session that's running. Your main goal shows on the Time tab (the first daily goal, else the first weekly one).
+- Focus time counts completed and stopped-early work sessions, like Stats. Pomodoros count completed countdown sessions only. Breaks never count.
+- When a goal is first reached in a period, tomatui shows a notification and records a `goal_reached` event, so you can hook into it:
+
+```bash
+tomatui goals                                     # list goals with live progress
+tomatui goals add daily 4h
+tomatui goals add weekly 20 --pomodoros --space Work
+tomatui goals disable <ID>  |  enable <ID>  |  remove <ID>
+tomatui hooks add goal_reached 'notify-send "Goal reached!"'
+```
+
+**Insights** (Stats → `i`): follow the Stats range (`r`) and Space filter (`←→`).
+- **Focus quality**: share of session time spent focused rather than paused, pauses per session, and how many countdowns you finish.
+- **Peak hours**: when you focus most (best 2-hour window and weekday), using each session's own local time.
+- **Estimates**: how long tasks really take compared with your estimates, overall and per project (completed tasks only).
+
+Each insight waits for enough data (5–10 sessions, or 3 completed tasks) instead of showing a misleading number. Also available as `tomatui insights --range month --json`.
+
 ## MCP Server (Claude & Other AI Agents)
 
-`tomatui mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on stdio. It exposes live timer control (`live_status`, `live_control`, `live_switch`), data queries (`list_projects`, `list_activities`, `list_sessions`, `get_stats`, `list_events`, `get_guide`), and changes (`log_session`, `add_project`, `add_activity`, `toggle_activity`, `create_backup`) as tools. It never manages hooks or restores backups.
+`tomatui mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server on stdio. It exposes live timer control (`live_status`, `live_control`, `live_switch`), data queries (`list_projects`, `list_activities`, `list_sessions`, `get_stats`, `get_insights`, `get_goals`, `list_events`, `get_guide`), and changes (`log_session`, `add_project`, `add_activity`, `toggle_activity`, `set_goal`, `remove_goal`, `create_backup`) as tools. It never manages hooks or restores backups.
 
 ```bash
 # Claude Code
@@ -188,7 +214,7 @@ Live tools need a running TUI; data tools work any time.
 
 ## Hooks (Run Commands on Timer Events)
 
-Hooks run your own shell commands when lifecycle events happen: `session_started`, `paused`, `resumed`, `completed`, `stopped`, `skipped`, `context_switched`, and more (`tomatui hooks events` lists them all, `*` matches every event).
+Hooks run your own shell commands when lifecycle events happen: `session_started`, `paused`, `resumed`, `completed`, `stopped`, `skipped`, `context_switched`, `goal_reached`, and more (`tomatui hooks events` lists them all, `*` matches every event).
 
 ```bash
 tomatui hooks add completed 'notify-send "Break time: $TOMATUI_PROJECT"'   # Linux

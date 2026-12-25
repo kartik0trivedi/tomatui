@@ -92,6 +92,13 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 (on, total) => format!("{} of {} active  (tomatui hooks list)", on, total),
             },
         ),
+        (
+            "Week Starts On",
+            format!(
+                "◀ {} ▶  (weekly goals)",
+                crate::goals::weekday_name(cfg.week_start)
+            ),
+        ),
     ];
     debug_assert_eq!(rows.len(), crate::app::SETTINGS_ROWS);
 

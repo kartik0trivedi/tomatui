@@ -1,4 +1,5 @@
 pub mod digits;
+pub mod goals_view;
 pub mod history_view;
 pub mod modals;
 pub mod projects_view;
@@ -43,6 +44,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         ActiveTab::Projects => projects_view::render(f, app, &theme, chunks[1]),
         ActiveTab::History => history_view::render(f, app, &theme, chunks[1]),
         ActiveTab::Stats => stats_view::render(f, app, &theme, chunks[1]),
+        ActiveTab::Goals => goals_view::render(f, app, &theme, chunks[1]),
         ActiveTab::Settings => settings_view::render(f, app, &theme, chunks[1]),
     }
 
@@ -60,6 +62,7 @@ fn render_header(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         ("2", "Projects", ActiveTab::Projects),
         ("3", "History", ActiveTab::History),
         ("4", "Stats", ActiveTab::Stats),
+        ("5", "Goals", ActiveTab::Goals),
     ];
 
     let mut spans = vec![
@@ -95,6 +98,7 @@ fn render_header(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             ActiveTab::Projects => app.click_targets.tab_projects = rect,
             ActiveTab::History => app.click_targets.tab_history = rect,
             ActiveTab::Stats => app.click_targets.tab_stats = rect,
+            ActiveTab::Goals => app.click_targets.tab_goals = rect,
             ActiveTab::Settings => {}
         }
         spans.push(Span::styled(format!("{} ", num), num_style));
@@ -176,8 +180,12 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             "←→ Pane   a Add   e Edit   Space Done   Enter Select   d Del   q Quit  "
         }
         ActiveTab::History => "←→ Space   a Log   e/Enter Edit   u Unassigned   d Del   q Quit  ",
-        ActiveTab::Stats => "←→ Space   r Cycle Range   ? Help   q Quit  ",
-        ActiveTab::Settings => "1-4 Tabs   Esc Back   ↑↓ Select   ←→/Enter/e Edit   q Quit  ",
+        ActiveTab::Stats if app.stats_view == crate::app::StatsView::Insights => {
+            "←→ Space   r Range   i Overview   ↑↓ Scroll   q Quit  "
+        }
+        ActiveTab::Stats => "←→ Space   r Cycle Range   i Insights   ? Help   q Quit  ",
+        ActiveTab::Goals => "↑↓ Select   a Add   e/Enter Edit   Space Pause   d Del   q Quit  ",
+        ActiveTab::Settings => "1-5 Tabs   Esc Back   ↑↓ Select   ←→/Enter/e Edit   q Quit  ",
     };
 
     let footer_y = area.y + 1;
@@ -232,4 +240,12 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             Rect::new(area.x, footer_y, area.width, 1),
         );
     }
+}
+
+/// A filled/empty segment bar, e.g. `▰▰▰▰▱▱▱▱`, for 0–100%.
+pub fn segment_bar(pct: u8, width: usize) -> String {
+    let width = width.max(1);
+    let filled = ((usize::from(pct.min(100)) * width) + 50) / 100;
+    let filled = filled.min(width);
+    format!("{}{}", "▰".repeat(filled), "▱".repeat(width - filled))
 }

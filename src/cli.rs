@@ -161,7 +161,7 @@ pub enum Command {
         #[command(subcommand)]
         action: CalendarCmd,
     },
-    /// Inspect or control a live running tomatui TUI instance over Unix IPC
+    /// Inspect or control a live running tomatui TUI instance over local IPC
     Live {
         #[command(subcommand)]
         action: LiveCmd,
@@ -175,6 +175,76 @@ pub enum Command {
     },
     /// Print the active SQLite database path
     DbPath,
+    /// Run shell commands on lifecycle events (session_started, completed, paused, ...)
+    Hooks {
+        #[command(subcommand)]
+        action: HookCmd,
+    },
+    /// Create, list, or restore SQLite snapshots of your data
+    Backup {
+        #[command(subcommand)]
+        action: BackupCmd,
+    },
+    /// Run a Model Context Protocol (MCP) server on stdio for AI agents
+    Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HookCmd {
+    /// List configured hooks
+    List,
+    /// List the event types a hook can match
+    Events,
+    /// Add a hook, e.g. `tomatui hooks add completed 'notify-send "Break time"'`
+    Add {
+        /// Event type to match, or '*' for every event
+        event: String,
+        /// Shell command (sh -c on Unix, cmd /C on Windows)
+        command: String,
+    },
+    /// Remove a hook by its number in `tomatui hooks list`
+    Remove { number: usize },
+    /// Enable a disabled hook
+    Enable { number: usize },
+    /// Disable a hook without removing it
+    Disable { number: usize },
+    /// Run matching hooks now with a sample payload and show their output
+    Test {
+        /// Event type to simulate
+        event: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCmd {
+    /// Take a snapshot now (default: timestamped file in the backups folder)
+    Create {
+        /// Write the snapshot to this exact path instead
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// List snapshots in the backups folder, newest first
+    List,
+    /// Replace the current database with a snapshot (a safety snapshot is taken first)
+    Restore {
+        /// Snapshot file to restore
+        file: PathBuf,
+        /// Restore even if a tomatui TUI is running (it should be restarted afterwards)
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show or change daily automatic snapshots taken when the TUI launches
+    Auto {
+        /// Turn automatic snapshots on
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Turn automatic snapshots off
+        #[arg(long)]
+        off: bool,
+        /// How many automatic snapshots to keep (1–365)
+        #[arg(long)]
+        keep: Option<u32>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -338,6 +408,9 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "agent-help",
     "schema",
     "db-path",
+    "hooks",
+    "backup",
+    "mcp",
     "help",
 ];
 
@@ -497,6 +570,18 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
         Some(Command::Completions { shell }) => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "tomatui", &mut std::io::stdout());
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Mcp) => {
+            crate::mcp::serve(db).map_err(|e| format!("MCP server I/O error: {}", e))?;
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Hooks { action }) => {
+            run_hooks_cmd(db, action, json)?;
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Backup { action }) => {
+            run_backup_cmd(db, action, json)?;
             Ok(CliDispatch::Handled)
         }
         Some(Command::Status) => {
@@ -1130,6 +1215,249 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
     }
 }
 
+fn print_json(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap());
+}
+
+fn hook_index(cfg: &crate::config::Config, number: usize) -> Result<usize, String> {
+    if number == 0 || number > cfg.hooks.len() {
+        return Err(format!(
+            "No hook #{} (see `tomatui hooks list`; {} configured)",
+            number,
+            cfg.hooks.len()
+        ));
+    }
+    Ok(number - 1)
+}
+
+fn run_hooks_cmd(db: &Database, action: HookCmd, json: bool) -> Result<(), String> {
+    use crate::hooks::{self, HookSpec};
+    let mut cfg = db.load_config();
+    let save = |cfg: &crate::config::Config| db.save_config(cfg).map_err(|e| e.to_string());
+    match action {
+        HookCmd::List => {
+            if json {
+                print_json(&serde_json::json!({ "hooks": cfg.hooks }));
+            } else if cfg.hooks.is_empty() {
+                println!(
+                    "No hooks configured. Add one with `tomatui hooks add <EVENT> <COMMAND>`."
+                );
+            } else {
+                for (i, h) in cfg.hooks.iter().enumerate() {
+                    let state = if h.enabled { "" } else { "  [disabled]" };
+                    println!("{:>2}. {:<18} {}{}", i + 1, h.event, h.command, state);
+                }
+                if let Some(log) = hooks::log_path_for_db(db.path()) {
+                    println!("\nOutput is logged to {}", log.display());
+                }
+            }
+        }
+        HookCmd::Events => {
+            if json {
+                print_json(
+                    &serde_json::json!({ "events": hooks::EVENT_TYPES, "wildcard": hooks::ANY_EVENT }),
+                );
+            } else {
+                for e in hooks::EVENT_TYPES {
+                    println!("{}", e);
+                }
+                println!("*  (every event)");
+            }
+        }
+        HookCmd::Add { event, command } => {
+            let event = hooks::validate_event(&event)?;
+            if command.trim().is_empty() {
+                return Err("Hook command cannot be empty".to_string());
+            }
+            let hook = HookSpec {
+                event,
+                command,
+                enabled: true,
+            };
+            cfg.hooks.push(hook.clone());
+            save(&cfg)?;
+            if json {
+                print_json(&serde_json::json!({ "added": hook, "number": cfg.hooks.len() }));
+            } else {
+                println!(
+                    "Added hook #{}: {} → {}",
+                    cfg.hooks.len(),
+                    hook.event,
+                    hook.command
+                );
+                println!(
+                    "Try it with `tomatui hooks test {}`.",
+                    if hook.event == "*" {
+                        "completed"
+                    } else {
+                        &hook.event
+                    }
+                );
+            }
+        }
+        HookCmd::Remove { number } => {
+            let idx = hook_index(&cfg, number)?;
+            let removed = cfg.hooks.remove(idx);
+            save(&cfg)?;
+            if json {
+                print_json(&serde_json::json!({ "removed": removed }));
+            } else {
+                println!(
+                    "Removed hook #{}: {} → {}",
+                    number, removed.event, removed.command
+                );
+            }
+        }
+        HookCmd::Enable { number } | HookCmd::Disable { number } => {
+            let enable = matches!(action, HookCmd::Enable { .. });
+            let idx = hook_index(&cfg, number)?;
+            cfg.hooks[idx].enabled = enable;
+            save(&cfg)?;
+            if json {
+                print_json(&serde_json::json!({ "hook": cfg.hooks[idx], "number": number }));
+            } else {
+                println!(
+                    "Hook #{} {}",
+                    number,
+                    if enable { "enabled" } else { "disabled" }
+                );
+            }
+        }
+        HookCmd::Test { event } => {
+            let event = hooks::validate_event(&event)?;
+            if event == hooks::ANY_EVENT {
+                return Err(
+                    "Pick a concrete event to simulate, e.g. `tomatui hooks test completed`"
+                        .to_string(),
+                );
+            }
+            // Use the most recent session as realistic context when there is one.
+            let recent = db
+                .list_sessions(&SessionFilter {
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .ok()
+                .and_then(|mut v| v.pop());
+            let payload = hooks::HookPayload {
+                event: event.clone(),
+                occurred_at: chrono::Utc::now().to_rfc3339(),
+                session_id: recent.as_ref().map(|r| r.id.as_str().to_string()),
+                delta_secs: None,
+                metadata: Some(serde_json::json!({ "test": true })),
+                session: recent.and_then(|r| serde_json::to_value(r).ok()),
+            };
+            let results = hooks::run_test(&cfg.hooks, &payload);
+            if json {
+                print_json(&serde_json::json!({ "event": event, "results": results }));
+            } else if results.is_empty() {
+                println!("No enabled hooks match '{}'.", event);
+            } else {
+                for r in &results {
+                    let status = if r.timed_out {
+                        "timed out".to_string()
+                    } else {
+                        r.exit_code
+                            .map_or("killed".to_string(), |c| format!("exit {}", c))
+                    };
+                    println!("$ {}  ({})", r.command, status);
+                    if !r.stdout.trim().is_empty() {
+                        println!("{}", r.stdout.trim_end());
+                    }
+                    if !r.stderr.trim().is_empty() {
+                        eprintln!("{}", r.stderr.trim_end());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_backup_cmd(db: &Database, action: BackupCmd, json: bool) -> Result<(), String> {
+    use crate::backup::{self, BackupKind};
+    match action {
+        BackupCmd::Create { out } => {
+            let info = backup::create(db, out.as_deref(), BackupKind::Manual)?;
+            if json {
+                print_json(&serde_json::to_value(&info).unwrap());
+            } else {
+                println!(
+                    "Backup written: {} ({})",
+                    info.path.display(),
+                    backup::human_size(info.size_bytes)
+                );
+            }
+        }
+        BackupCmd::List => {
+            let list = backup::list(db)?;
+            if json {
+                print_json(
+                    &serde_json::json!({ "dir": backup::backups_dir(db)?, "backups": list }),
+                );
+            } else if list.is_empty() {
+                println!("No backups in {}", backup::backups_dir(db)?.display());
+            } else {
+                for b in &list {
+                    println!(
+                        "{}  {:<11}  {:>8}  {}",
+                        b.created_at,
+                        b.kind.label(),
+                        backup::human_size(b.size_bytes),
+                        b.path.display()
+                    );
+                }
+            }
+        }
+        BackupCmd::Restore { file, force } => {
+            if !force && ipc::send_request(&IpcRequest::Status).is_ok_and(|r| r.ok) {
+                return Err(
+                    "A tomatui TUI is running. Quit it first, or pass --force and restart it afterwards."
+                        .to_string(),
+                );
+            }
+            let report = backup::restore(db, &file)?;
+            if json {
+                print_json(&serde_json::to_value(&report).unwrap());
+            } else {
+                println!("Restored from {}", report.restored_from.display());
+                println!("Previous data saved to {}", report.safety_backup.display());
+            }
+        }
+        BackupCmd::Auto { on, off, keep } => {
+            let mut cfg = db.load_config();
+            if on || off || keep.is_some() {
+                if on {
+                    cfg.auto_backup = true;
+                }
+                if off {
+                    cfg.auto_backup = false;
+                }
+                if let Some(k) = keep {
+                    cfg.auto_backup_keep = k;
+                }
+                db.save_config(&cfg).map_err(|e| e.to_string())?;
+                cfg = db.load_config();
+            }
+            if json {
+                print_json(&serde_json::json!({
+                    "enabled": cfg.auto_backup,
+                    "keep": cfg.auto_backup_keep,
+                    "dir": backup::backups_dir(db)?,
+                }));
+            } else {
+                println!(
+                    "Automatic daily backups: {} (keeping {}) in {}",
+                    if cfg.auto_backup { "on" } else { "off" },
+                    cfg.auto_backup_keep,
+                    backup::backups_dir(db)?.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn print_live_response(resp: &ipc::IpcResponse, json: bool) {
     if json {
         println!("{}", serde_json::to_string_pretty(resp).unwrap());
@@ -1285,7 +1613,7 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
             {
                 "command": "tomatui live status|pause|resume|toggle|skip|stop|switch --json",
                 "aliases": ["tomatui status --json"],
-                "description": "Query or steer a live running tomatui TUI instance over Unix domain socket IPC"
+                "description": "Query or steer a live running tomatui TUI instance over local IPC (Unix domain socket, or a named pipe on Windows)"
             },
             {
                 "command": "tomatui completions <bash|zsh|fish|elvish|powershell>",
@@ -1294,6 +1622,18 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
             {
                 "command": "tomatui db-path --json",
                 "description": "Print active SQLite database path"
+            },
+            {
+                "command": "tomatui mcp",
+                "description": "Run a Model Context Protocol (MCP) server on stdio exposing live control, data queries, session logging and backups as tools"
+            },
+            {
+                "command": "tomatui hooks list|events|add <EVENT> <COMMAND>|remove <N>|enable <N>|disable <N>|test <EVENT> --json",
+                "description": "Manage shell commands fired on lifecycle events; hooks receive the event as JSON on stdin and TOMATUI_* environment variables"
+            },
+            {
+                "command": "tomatui backup create [--out <PATH>]|list|restore <FILE> [--force]|auto [--on|--off] [--keep <N>] --json",
+                "description": "Create, list and restore consistent SQLite snapshots; daily automatic snapshots on TUI launch"
             }
         ]
     })
@@ -1350,6 +1690,11 @@ EOF
 - `tomatui status --json` / `tomatui live pause|resume|toggle|skip|stop|switch --json`
 - `tomatui completions <bash|zsh|fish|elvish|powershell>`
 - `tomatui guide --json` (machine-readable JSON version of this guide)
+
+## MCP, Hooks & Backups
+- `tomatui mcp` (Model Context Protocol server on stdio for AI agents)
+- `tomatui hooks add <EVENT|*> <COMMAND>` / `hooks list|events|remove|enable|disable|test` (shell commands on lifecycle events)
+- `tomatui backup create|list|restore <FILE>|auto --json` (SQLite snapshots)
 "#,
         version = env!("CARGO_PKG_VERSION"),
         db_path = db.path().display()

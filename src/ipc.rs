@@ -65,6 +65,72 @@ pub fn default_socket_path() -> PathBuf {
     std::env::temp_dir().join("tomatui.sock")
 }
 
+/// Parses one newline-delimited JSON request, runs `handler`, and returns the
+/// newline-terminated JSON response. Shared by every platform transport.
+fn handle_request_line<F>(line: Option<&str>, handler: &mut F) -> Vec<u8>
+where
+    F: FnMut(IpcRequest) -> IpcResponse,
+{
+    let resp = match line {
+        Some(line) => match serde_json::from_str::<IpcRequest>(line.trim()) {
+            Ok(req) => handler(req),
+            Err(e) => IpcResponse {
+                ok: false,
+                message: Some(format!("Invalid IPC request: {}", e)),
+                live: None,
+            },
+        },
+        None => IpcResponse {
+            ok: false,
+            message: Some("Failed to read IPC request".to_string()),
+            live: None,
+        },
+    };
+    let mut json = serde_json::to_string(&resp).unwrap_or_else(|_| "{\"ok\":false}".to_string());
+    json.push('\n');
+    json.into_bytes()
+}
+
+fn encode_request(req: &IpcRequest) -> Result<Vec<u8>, String> {
+    let mut payload =
+        serde_json::to_string(req).map_err(|e| format!("Failed to serialize request: {}", e))?;
+    payload.push('\n');
+    Ok(payload.into_bytes())
+}
+
+fn decode_response(line: &str) -> Result<IpcResponse, String> {
+    serde_json::from_str::<IpcResponse>(line.trim())
+        .map_err(|e| format!("Invalid IPC response: {}", e))
+}
+
+/// Windows named-pipe name (`\\.\pipe\<name>`). Pipe names are machine-global,
+/// so the default includes the user name to keep users' TUIs apart.
+/// `TOMATUI_SOCK` overrides it; only its final path component is used.
+pub fn windows_pipe_name() -> String {
+    if let Ok(custom) = std::env::var("TOMATUI_SOCK") {
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            let leaf = custom
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or(custom);
+            return leaf.to_string();
+        }
+    }
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default();
+    let user: String = user
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    if user.is_empty() {
+        "tomatui.sock".to_string()
+    } else {
+        format!("tomatui-{}.sock", user)
+    }
+}
+
 #[cfg(unix)]
 mod unix_impl {
     use super::*;
@@ -126,27 +192,10 @@ mod unix_impl {
                             let mut reader = BufReader::new(&stream);
                             reader.read_line(&mut line).is_ok()
                         };
-                        let resp = if read_ok {
-                            match serde_json::from_str::<IpcRequest>(line.trim()) {
-                                Ok(req) => handler(req),
-                                Err(e) => IpcResponse {
-                                    ok: false,
-                                    message: Some(format!("Invalid IPC request: {}", e)),
-                                    live: None,
-                                },
-                            }
-                        } else {
-                            IpcResponse {
-                                ok: false,
-                                message: Some("Failed to read IPC request".to_string()),
-                                live: None,
-                            }
-                        };
-                        if let Ok(mut json) = serde_json::to_string(&resp) {
-                            json.push('\n');
-                            let _ = stream.write_all(json.as_bytes());
-                            let _ = stream.flush();
-                        }
+                        let out =
+                            handle_request_line(read_ok.then_some(line.as_str()), &mut handler);
+                        let _ = stream.write_all(&out);
+                        let _ = stream.flush();
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(_) => break,
@@ -170,11 +219,8 @@ mod unix_impl {
         })?;
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let mut payload = serde_json::to_string(req)
-            .map_err(|e| format!("Failed to serialize request: {}", e))?;
-        payload.push('\n');
         stream
-            .write_all(payload.as_bytes())
+            .write_all(&encode_request(req)?)
             .map_err(|e| format!("Failed to send IPC request: {}", e))?;
         stream
             .flush()
@@ -185,8 +231,7 @@ mod unix_impl {
         reader
             .read_line(&mut line)
             .map_err(|e| format!("Failed to read IPC response: {}", e))?;
-        serde_json::from_str::<IpcResponse>(line.trim())
-            .map_err(|e| format!("Invalid IPC response: {}", e))
+        decode_response(&line)
     }
 
     pub fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
@@ -194,8 +239,126 @@ mod unix_impl {
     }
 }
 
-#[cfg(not(unix))]
-mod unix_impl {
+#[cfg(windows)]
+mod windows_impl {
+    use super::*;
+    use interprocess::local_socket::{
+        prelude::*, GenericNamespaced, ListenerNonblockingMode, ListenerOptions, Stream,
+    };
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::Duration;
+
+    /// Live IPC over a Windows named pipe (`\\.\pipe\tomatui-<user>.sock`).
+    pub struct IpcServer {
+        listener: interprocess::local_socket::Listener,
+        path: PathBuf,
+    }
+
+    fn pipe_display(name: &str) -> PathBuf {
+        PathBuf::from(format!(r"\\.\pipe\{}", name))
+    }
+
+    impl IpcServer {
+        /// On Windows only the final component of `path` is used as the pipe name.
+        pub fn bind(path: &Path) -> std::io::Result<Self> {
+            let leaf = path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(windows_pipe_name);
+            Self::bind_name(&leaf)
+        }
+
+        fn bind_name(name: &str) -> std::io::Result<Self> {
+            let ns = name.to_ns_name::<GenericNamespaced>()?;
+            let listener = ListenerOptions::new()
+                .name(ns)
+                .nonblocking(ListenerNonblockingMode::Accept)
+                .create_sync()?;
+            Ok(Self {
+                listener,
+                path: pipe_display(name),
+            })
+        }
+
+        pub fn bind_default() -> Option<Self> {
+            Self::bind_name(&windows_pipe_name()).ok()
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+
+        /// Non-blocking drain of any pending IPC requests, invoking `handler` for each.
+        pub fn poll<F>(&self, mut handler: F)
+        where
+            F: FnMut(IpcRequest) -> IpcResponse,
+        {
+            loop {
+                match self.listener.accept() {
+                    Ok(stream) => {
+                        let _ = stream.set_recv_timeout(Some(Duration::from_millis(250)));
+                        let _ = stream.set_send_timeout(Some(Duration::from_millis(250)));
+                        let mut reader = BufReader::new(stream);
+                        let mut line = String::new();
+                        let read_ok = reader.read_line(&mut line).is_ok();
+                        let out =
+                            handle_request_line(read_ok.then_some(line.as_str()), &mut handler);
+                        let stream = reader.get_mut();
+                        let _ = stream.write_all(&out);
+                        let _ = stream.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    pub fn send_request_to(path: &Path, req: &IpcRequest) -> Result<IpcResponse, String> {
+        let leaf = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(windows_pipe_name);
+        send_request_named(&leaf, req)
+    }
+
+    fn send_request_named(name: &str, req: &IpcRequest) -> Result<IpcResponse, String> {
+        let not_running = || {
+            format!(
+                "No running tomatui TUI instance found (pipe: {})",
+                pipe_display(name).display()
+            )
+        };
+        let ns = name
+            .to_ns_name::<GenericNamespaced>()
+            .map_err(|_| not_running())?;
+        let stream = Stream::connect(ns).map_err(|_| not_running())?;
+        let _ = stream.set_recv_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_send_timeout(Some(Duration::from_secs(2)));
+        let mut reader = BufReader::new(stream);
+        {
+            let stream = reader.get_mut();
+            stream
+                .write_all(&encode_request(req)?)
+                .map_err(|e| format!("Failed to send IPC request: {}", e))?;
+            stream
+                .flush()
+                .map_err(|e| format!("Failed to flush IPC request: {}", e))?;
+        }
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|e| format!("Failed to read IPC response: {}", e))?;
+        decode_response(&line)
+    }
+
+    pub fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
+        send_request_named(&windows_pipe_name(), req)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod fallback_impl {
     use super::*;
 
     pub struct IpcServer;
@@ -217,7 +380,7 @@ mod unix_impl {
     }
 
     pub fn send_request_to(_path: &Path, _req: &IpcRequest) -> Result<IpcResponse, String> {
-        Err("Live IPC over Unix domain sockets is only supported on Unix platforms".to_string())
+        Err("Live IPC is not supported on this platform".to_string())
     }
 
     pub fn send_request(req: &IpcRequest) -> Result<IpcResponse, String> {
@@ -225,7 +388,12 @@ mod unix_impl {
     }
 }
 
+#[cfg(not(any(unix, windows)))]
+pub use fallback_impl::{send_request, send_request_to, IpcServer};
+#[cfg(unix)]
 pub use unix_impl::{send_request, send_request_to, IpcServer};
+#[cfg(windows)]
+pub use windows_impl::{send_request, send_request_to, IpcServer};
 
 #[cfg(all(test, unix))]
 mod tests {

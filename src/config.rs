@@ -16,6 +16,12 @@ pub struct Config {
     pub theme: ThemeChoice,
     pub calendar_feed_enabled: bool,
     pub calendar_feed_port: u16,
+    /// User shell commands fired on lifecycle events (managed via `tomatui hooks`).
+    pub hooks: Vec<crate::hooks::HookSpec>,
+    /// Take a daily SQLite snapshot when the TUI launches.
+    pub auto_backup: bool,
+    /// Number of automatic snapshots to keep (manual backups are never pruned).
+    pub auto_backup_keep: u32,
 }
 
 impl Default for Config {
@@ -33,6 +39,9 @@ impl Default for Config {
             theme: ThemeChoice::default(),
             calendar_feed_enabled: false,
             calendar_feed_port: crate::ics_server::DEFAULT_CALENDAR_PORT,
+            hooks: Vec::new(),
+            auto_backup: true,
+            auto_backup_keep: 7,
         }
     }
 }
@@ -43,6 +52,8 @@ impl Config {
         self.short_break_mins = self.short_break_mins.clamp(1, 60);
         self.long_break_mins = self.long_break_mins.clamp(1, 90);
         self.long_break_interval = self.long_break_interval.clamp(1, 24);
+        self.auto_backup_keep = self.auto_backup_keep.clamp(1, 365);
+        self.hooks.retain(|h| !h.command.trim().is_empty());
         if self.calendar_feed_port < 1024 {
             self.calendar_feed_port = crate::ics_server::DEFAULT_CALENDAR_PORT;
         }

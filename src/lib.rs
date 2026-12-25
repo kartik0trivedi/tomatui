@@ -1,12 +1,15 @@
 pub mod app;
 pub mod audio;
+pub mod backup;
 pub mod cli;
 pub mod config;
 pub mod db;
+pub mod hooks;
 pub mod ics;
 pub mod ics_server;
 pub mod ids;
 pub mod ipc;
+pub mod mcp;
 pub mod term_osc;
 pub mod theme;
 pub mod timer;

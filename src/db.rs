@@ -451,6 +451,8 @@ pub struct ImportSummary {
 pub struct Database {
     conn: Connection,
     path: PathBuf,
+    /// Cached copy of `Config::hooks`, refreshed by `save_config`.
+    hooks: std::cell::RefCell<Vec<crate::hooks::HookSpec>>,
 }
 
 impl Database {
@@ -592,8 +594,10 @@ impl Database {
         let db = Self {
             conn,
             path: path_buf,
+            hooks: Default::default(),
         };
         db.migrate()?;
+        db.reload_hooks();
         Ok(db)
     }
 
@@ -603,6 +607,7 @@ impl Database {
         let db = Self {
             conn,
             path: PathBuf::from(":memory:"),
+            hooks: Default::default(),
         };
         db.migrate()?;
         Ok(db)
@@ -610,6 +615,35 @@ impl Database {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Writes a consistent snapshot of the live database to `dst` using SQLite's
+    /// online backup API (safe while the TUI or other CLI calls are writing).
+    pub fn backup_to(&self, dst: &Path) -> rusqlite::Result<()> {
+        self.conn.backup(
+            rusqlite::MAIN_DB,
+            dst,
+            None::<fn(rusqlite::backup::Progress)>,
+        )
+    }
+
+    /// Replaces the database contents with the snapshot at `src`, then re-runs
+    /// migrations so older backups are upgraded to the current schema.
+    pub fn restore_from(&self, src: &Path) -> rusqlite::Result<()> {
+        if self.path == Path::new(":memory:") {
+            return Err(rusqlite::Error::InvalidPath(self.path.clone()));
+        }
+        let mut target = Connection::open(&self.path)?;
+        target.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        target.restore(
+            rusqlite::MAIN_DB,
+            src,
+            None::<fn(rusqlite::backup::Progress)>,
+        )?;
+        drop(target);
+        self.migrate()?;
+        self.reload_hooks();
+        Ok(())
     }
 
     fn migrate(&self) -> rusqlite::Result<()> {
@@ -747,7 +781,13 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
         )?;
+        *self.hooks.borrow_mut() = clean.hooks;
         Ok(())
+    }
+
+    /// Re-reads the hook list from the stored config (e.g. after a restore).
+    pub fn reload_hooks(&self) {
+        *self.hooks.borrow_mut() = self.load_config().hooks;
     }
 
     pub fn save_last_context(
@@ -1602,13 +1642,45 @@ impl Database {
     ) -> rusqlite::Result<()> {
         let now = Utc::now().to_rfc3339();
         let tz = local_tz_offset_mins();
-        let meta_str = metadata.map(|v| v.to_string());
+        let meta_str = metadata.as_ref().map(|v| v.to_string());
         self.conn.execute(
             "INSERT INTO session_events (session_id, event_type, delta_secs, tz_offset_mins, metadata_json, occurred_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![session_id, event_type, delta_secs, tz, meta_str, now],
         )?;
+        self.fire_hooks(session_id, event_type, delta_secs, metadata, now);
         Ok(())
+    }
+
+    fn fire_hooks(
+        &self,
+        session_id: Option<&SessionId>,
+        event_type: &str,
+        delta_secs: Option<i64>,
+        metadata: Option<serde_json::Value>,
+        occurred_at: String,
+    ) {
+        let hooks = self.hooks.borrow();
+        if !hooks.iter().any(|h| h.matches(event_type)) || !crate::hooks::hooks_allowed_in_process()
+        {
+            return;
+        }
+        let session = session_id
+            .and_then(|id| self.get_session_by_id(id.as_str()).ok().flatten())
+            .and_then(|rec| serde_json::to_value(rec).ok());
+        let payload = crate::hooks::HookPayload {
+            event: event_type.to_string(),
+            occurred_at,
+            session_id: session_id.map(|id| id.as_str().to_string()),
+            delta_secs,
+            metadata,
+            session,
+        };
+        crate::hooks::dispatch(
+            &hooks,
+            &payload,
+            crate::hooks::log_path_for_db(&self.path).as_deref(),
+        );
     }
 
     pub fn list_events(&self, filter: &EventFilter) -> rusqlite::Result<Vec<EventRecord>> {

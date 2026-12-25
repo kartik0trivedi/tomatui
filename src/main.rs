@@ -82,6 +82,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
+    // Daily automatic snapshot (cheap no-op if today's already exists or it's disabled).
+    let auto_backup_err = tomatui::backup::auto_backup_if_due(&db).err();
+
     setup_panic_hook();
     let _guard = TerminalGuard::acquire()?;
     let ipc_server = IpcServer::bind_default();
@@ -92,6 +95,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut terminal = Terminal::new(backend)?;
     let mut app = App::new(db, launch);
     app.record_app_opened(autostart);
+    if let Some(e) = auto_backup_err {
+        app.set_status(format!("Automatic backup failed: {}", e));
+    }
 
     let res = run_loop(&mut terminal, &mut app, ipc_server.as_ref(), &mut term_osc);
     app.record_app_closed();

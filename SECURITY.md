@@ -8,7 +8,9 @@
 - **Local-Only Data**: All projects, activities, sessions, and settings are stored exclusively in a local SQLite database on your machine. You can inspect its location (`tomatui db-path`), relocate it in Settings, export it (`tomatui export`), or delete it at any time.
 - **Memory Safety**: `unsafe_code = "forbid"` is enforced at the crate level in `Cargo.toml`.
 - **Local-Only Agent & Calendar Interfaces**:
-  - **CLI & IPC**: AI agents and scripts interact with `tomatui` through explicit local CLI commands (`--json`), your local SQLite file, or a local Unix domain socket for live timer control (`tomatui status`, `tomatui live ...`). No remote servers or public network interfaces are ever opened.
+  - **CLI & IPC**: AI agents and scripts interact with `tomatui` through explicit local CLI commands (`--json`), your local SQLite file, or local IPC for live timer control (`tomatui status`, `tomatui live ...`): a Unix domain socket on macOS/Linux, or a per-user named pipe on Windows. No remote servers or public network interfaces are ever opened.
+  - **MCP Server**: `tomatui mcp` talks only over its own stdin/stdout, launched by your MCP client. Its tools cannot add, change or run hooks, and cannot restore backups.
+- **Hooks Run Only What You Configure**: Hooks are shell commands you add yourself with `tomatui hooks add`. They run with your user's permissions, so only add commands you trust. Hooks can be managed only from the CLI (never over live IPC or MCP), are killed after 30 seconds, and write their output to a local `hooks.log`. `tomatui` itself still makes no network requests; anything a hook does is up to that hook.
   - **Opt-In Local iCalendar (ICS) Feed**: Disabled by default. When explicitly enabled in `, Settings` → **Local Calendar Feed** or via `tomatui calendar serve`, it binds strictly to loopback (`127.0.0.1`, never `0.0.0.0`) and serves read-only `.ics` calendar feeds to local calendar apps.
 
 ## Supported Versions

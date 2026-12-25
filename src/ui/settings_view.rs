@@ -72,7 +72,28 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 format!("Off (127.0.0.1:{} · e: port)", cfg.calendar_feed_port)
             },
         ),
+        (
+            "Daily Backups",
+            if app.backup_settings.enabled {
+                "On  (on launch · tomatui backup list)".to_string()
+            } else {
+                "Off".to_string()
+            },
+        ),
+        (
+            "Backups to Keep",
+            format!("◀ {} ▶", app.backup_settings.keep),
+        ),
+        (
+            "Lifecycle Hooks",
+            match app.hooks_summary {
+                (_, 0) => "None  (tomatui hooks add)".to_string(),
+                (on, total) if on == total => format!("{} active  (tomatui hooks list)", total),
+                (on, total) => format!("{} of {} active  (tomatui hooks list)", on, total),
+            },
+        ),
     ];
+    debug_assert_eq!(rows.len(), crate::app::SETTINGS_ROWS);
 
     let items: Vec<ListItem> = rows
         .iter()

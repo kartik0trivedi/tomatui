@@ -237,3 +237,60 @@ fn test_all_views_and_modals_render_without_panic() {
     app.on_key(key(KeyCode::Enter));
     assert_eq!(app.config.calendar_feed_port, 18080);
 }
+
+#[test]
+fn test_settings_backup_and_hook_rows() {
+    tomatui::audio::set_audio_muted(true);
+    let db = Database::open_in_memory().unwrap();
+    let mut app = App::new(db, LaunchOptions::default());
+    let backend = TestBackend::new(110, 34);
+    let mut terminal = Terminal::new(backend).unwrap();
+
+    app.on_key(key(KeyCode::Char(',')));
+    assert_eq!(app.active_tab, ActiveTab::Settings);
+
+    // Row 12: Daily Backups toggle persists to its own DB key.
+    app.settings_idx = 12;
+    assert!(app.backup_settings.enabled);
+    app.on_key(key(KeyCode::Enter));
+    assert!(!app.db.load_backup_settings().enabled);
+
+    // Row 13: Backups to Keep adjusts with arrows and clamps at 1.
+    app.settings_idx = 13;
+    app.on_key(key(KeyCode::Right));
+    assert_eq!(app.db.load_backup_settings().keep, 8);
+    for _ in 0..20 {
+        app.on_key(key(KeyCode::Left));
+    }
+    assert_eq!(app.db.load_backup_settings().keep, 1);
+
+    // Hooks added from the CLI show up on the next settings refresh.
+    app.db
+        .save_hooks(&[tomatui::hooks::HookSpec {
+            event: "completed".into(),
+            command: "true".into(),
+            enabled: true,
+        }])
+        .unwrap();
+    for _ in 0..10 {
+        app.on_tick();
+    }
+    assert_eq!(app.hooks_summary, (1, 1));
+
+    // Wrapping down from the last row returns to the first.
+    app.settings_idx = tomatui::app::SETTINGS_ROWS - 1;
+    app.on_key(key(KeyCode::Down));
+    assert_eq!(app.settings_idx, 0);
+
+    terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+    let view: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(view.contains("Daily Backups"));
+    assert!(view.contains("Lifecycle Hooks"));
+    assert!(view.contains("1 active"));
+}

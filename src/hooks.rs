@@ -33,6 +33,7 @@ pub const EVENT_TYPES: &[&str] = &[
     "manual_logged",
     "activity_completed",
     "activity_reopened",
+    "goal_reached",
 ];
 
 /// Wildcard event selector matching every event.

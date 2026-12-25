@@ -1,4 +1,4 @@
-use crate::app::App;
+use crate::app::{App, StatsView};
 use crate::theme::Theme;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
@@ -9,16 +9,42 @@ use ratatui::{
 };
 
 pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    let rows = Layout::default()
+    let outer = Layout::default()
         .direction(Direction::Vertical)
         .margin(2)
         .constraints([
+            Constraint::Length(2), // [ Overview │ Insights ] pill
             Constraint::Length(2), // Space filter bar [All, spaces...]
-            Constraint::Length(3), // Summary metrics row
-            Constraint::Length(1), // Gap
-            Constraint::Min(8),    // 7-day chart + project breakdown
+            Constraint::Min(6),    // View body
         ])
         .split(area);
+    render_view_pill(f, app, theme, outer[0]);
+
+    if app.stats_view == StatsView::Insights {
+        render_space_filter(f, app, theme, outer[1]);
+        render_insights(f, app, theme, outer[2]);
+        return;
+    }
+
+    let goals_h = goals_strip_height(app);
+    let body_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),       // Summary metrics row
+            Constraint::Length(1),       // Gap
+            Constraint::Length(goals_h), // Goals strip (0 when no goals)
+            Constraint::Min(8),          // 7-day chart + project breakdown
+        ])
+        .split(outer[2]);
+    // Keep the original row indices below: [filter, cards, gap, body].
+    let rows = [outer[1], body_rows[0], body_rows[1], body_rows[3]];
+    render_goals_strip(f, app, theme, body_rows[2]);
+    render_space_filter(f, app, theme, rows[0]);
+    render_overview(f, app, theme, &rows);
+}
+
+fn render_space_filter(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    let rows = [area];
 
     // Space filter bar: [All]  Client  Personal  School  Work   (◀ ▶)
     app.click_targets.stats_space_pills.clear();
@@ -51,7 +77,9 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         filter_spans.push(Span::styled("  ←→", Style::default().fg(theme.muted)));
     }
     f.render_widget(Paragraph::new(Line::from(filter_spans)), rows[0]);
+}
 
+fn render_overview(f: &mut Frame, app: &mut App, theme: &Theme, rows: &[Rect; 4]) {
     let r = &app.stats_view_report;
 
     let cards = Layout::default()
@@ -225,5 +253,354 @@ fn trunc(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+fn render_view_pill(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    let over = " Overview ";
+    let ins = " Insights ";
+    let active = Style::default()
+        .fg(theme.button_fg())
+        .bg(theme.primary)
+        .add_modifier(Modifier::BOLD);
+    let inactive = Style::default().fg(theme.muted).bg(theme.highlight);
+    let is_ins = app.stats_view == StatsView::Insights;
+    let x = area.x;
+    let ow = over.len() as u16;
+    app.click_targets.stats_overview_btn = Rect::new(x, area.y, ow, 1);
+    app.click_targets.stats_insights_btn = Rect::new(x + ow + 1, area.y, ins.len() as u16, 1);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(over, if is_ins { inactive } else { active }),
+            Span::styled("│", Style::default().fg(theme.border).bg(theme.highlight)),
+            Span::styled(ins, if is_ins { active } else { inactive }),
+            Span::styled(" (i)", Style::default().fg(theme.muted)),
+        ])),
+        area,
+    );
+}
+
+const MAX_STRIP_GOALS: usize = 3;
+
+fn goals_strip_height(app: &App) -> u16 {
+    let n = app.goal_progress.iter().filter(|p| p.goal.enabled).count();
+    if n == 0 {
+        0
+    } else {
+        // heading + goals (+ "more" line) + gap
+        let more = usize::from(n > MAX_STRIP_GOALS);
+        (1 + n.min(MAX_STRIP_GOALS) + more + 1) as u16
+    }
+}
+
+fn render_goals_strip(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    if area.height == 0 {
+        return;
+    }
+    let enabled: Vec<_> = app
+        .goal_progress
+        .iter()
+        .filter(|p| p.goal.enabled)
+        .collect();
+    let bar_w = (area.width as usize).saturating_sub(60).clamp(8, 20);
+    let mut lines = vec![Line::from(Span::styled(
+        "Goals",
+        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+    ))];
+    for p in enabled.iter().take(MAX_STRIP_GOALS) {
+        let color = if p.reached { theme.success } else { theme.work };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<10}", p.period_label),
+                Style::default().fg(theme.muted),
+            ),
+            Span::styled(
+                crate::ui::segment_bar(p.pct, bar_w),
+                Style::default().fg(color),
+            ),
+            Span::styled(
+                format!("  {:<16}", p.fraction()),
+                Style::default().fg(theme.fg),
+            ),
+            Span::styled(
+                if p.reached {
+                    "✓ ".to_string()
+                } else {
+                    format!("{:>3}% ", p.pct)
+                },
+                Style::default().fg(if p.reached {
+                    theme.success
+                } else {
+                    theme.muted
+                }),
+            ),
+            Span::styled(
+                format!(" {}", trunc(&p.goal.describe(), 40)),
+                Style::default().fg(theme.muted),
+            ),
+        ]));
+    }
+    if enabled.len() > MAX_STRIP_GOALS {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "+{} more on the Goals tab (5)",
+                enabled.len() - MAX_STRIP_GOALS
+            ),
+            Style::default().fg(theme.muted),
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+// --- Insights ---
+
+const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+fn sparkline(values: &[u32]) -> String {
+    let max = values.iter().copied().max().unwrap_or(0);
+    values
+        .iter()
+        .map(|&v| {
+            if max == 0 || v == 0 {
+                ' '
+            } else {
+                SPARK[((v as usize * 7) / max as usize).min(7)]
+            }
+        })
+        .collect()
+}
+
+fn fmt_secs(secs: u64) -> String {
+    crate::goals::format_mins((secs / 60) as u32)
+}
+
+fn needs_line<'a>(theme: &Theme, what: &str, have: u32, need: u32) -> Line<'a> {
+    Line::from(Span::styled(
+        format!("Needs {}+ {} in this range (have {}).", need, what, have),
+        Style::default().fg(theme.muted),
+    ))
+}
+
+fn heading<'a>(theme: &Theme, title: &str, value: String) -> Line<'a> {
+    Line::from(vec![
+        Span::styled(
+            format!("{:<16}", title),
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            value,
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ])
+}
+
+fn quality_card<'a>(app: &App, theme: &Theme, width: usize) -> Vec<Line<'a>> {
+    let Some(r) = app.insights.as_ref() else {
+        return vec![];
+    };
+    let ins = &r.focus_quality;
+    let Some(q) = ins.data.as_ref() else {
+        return vec![
+            heading(theme, "Focus quality", String::new()),
+            needs_line(theme, "work sessions", ins.have, ins.need),
+        ];
+    };
+    let bar_w = width.saturating_sub(24).clamp(8, 20);
+    vec![
+        Line::from(vec![
+            Span::styled(
+                format!("{:<16}", "Focus quality"),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{}%  ", q.focus_ratio_pct),
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                crate::ui::segment_bar(q.focus_ratio_pct, bar_w),
+                Style::default().fg(theme.work),
+            ),
+        ]),
+        Line::from(Span::styled(
+            "of session time spent focused (not paused)",
+            Style::default().fg(theme.muted),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "{} pauses/session · {}% of countdowns completed",
+                q.pauses_per_session, q.completion_rate_pct
+            ),
+            Style::default().fg(theme.fg),
+        )),
+        Line::from(Span::styled(
+            format!(
+                "active {} · paused {}",
+                fmt_secs(q.active_secs),
+                fmt_secs(q.paused_secs)
+            ),
+            Style::default().fg(theme.muted),
+        )),
+    ]
+}
+
+fn peak_card<'a>(app: &App, theme: &Theme) -> Vec<Line<'a>> {
+    let Some(r) = app.insights.as_ref() else {
+        return vec![];
+    };
+    let ins = &r.peak_hours;
+    let Some(p) = ins.data.as_ref() else {
+        return vec![
+            heading(theme, "Peak hours", String::new()),
+            needs_line(theme, "work sessions", ins.have, ins.need),
+        ];
+    };
+    let days = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+    let week_spark = sparkline(&p.by_weekday);
+    let mut week_spans = Vec::new();
+    for (d, c) in days.iter().zip(week_spark.chars()) {
+        week_spans.push(Span::styled(
+            format!("{} ", d),
+            Style::default().fg(theme.muted),
+        ));
+        week_spans.push(Span::styled(
+            format!("{}  ", c),
+            Style::default().fg(theme.work),
+        ));
+    }
+    vec![
+        Line::from(vec![
+            Span::styled(
+                format!("{:<16}", "Peak hours"),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                crate::insights::hour_window_label(p.best_window_start),
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  ({}% of your focus)", p.best_window_pct),
+                Style::default().fg(theme.muted),
+            ),
+        ]),
+        Line::from(Span::styled(
+            sparkline(&p.by_hour),
+            Style::default().fg(theme.work),
+        )),
+        Line::from(Span::styled(
+            "0     6     12    18   23",
+            Style::default().fg(theme.muted),
+        )),
+        Line::from(week_spans),
+        Line::from(vec![
+            Span::styled("best day: ", Style::default().fg(theme.muted)),
+            Span::styled(p.best_weekday.clone(), Style::default().fg(theme.fg)),
+        ]),
+    ]
+}
+
+fn ratio_phrase(r: f64) -> String {
+    if (0.9..=1.1).contains(&r) {
+        "tasks take about what you estimate".to_string()
+    } else if r > 1.1 {
+        format!("tasks take {:.1}× your estimate", r)
+    } else {
+        format!("tasks take {:.1}× your estimate (faster)", r)
+    }
+}
+
+fn estimates_card<'a>(app: &App, theme: &Theme, width: usize) -> Vec<Line<'a>> {
+    let Some(r) = app.insights.as_ref() else {
+        return vec![];
+    };
+    let ins = &r.estimates;
+    let Some(e) = ins.data.as_ref() else {
+        return vec![
+            heading(theme, "Estimates", String::new()),
+            needs_line(theme, "completed tasks with estimates", ins.have, ins.need),
+        ];
+    };
+    let mut lines = vec![heading(theme, "Estimates", ratio_phrase(e.overall_ratio))];
+    let bar_w = width.saturating_sub(34).clamp(4, 16);
+    let max = e
+        .by_project
+        .iter()
+        .map(|p| p.ratio)
+        .fold(1.0, f64::max)
+        .min(4.0);
+    for p in &e.by_project {
+        let filled = ((p.ratio.min(4.0) / max) * bar_w as f64)
+            .round()
+            .clamp(1.0, bar_w as f64) as usize;
+        let color = if p.ratio > 1.1 {
+            theme.warning
+        } else {
+            theme.success
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<14}", trunc(&p.project, 13)),
+                Style::default().fg(theme.fg),
+            ),
+            Span::styled(
+                format!("{:>4.1}×  ", p.ratio),
+                Style::default().fg(theme.fg),
+            ),
+            Span::styled("▰".repeat(filled), Style::default().fg(color)),
+            Span::styled(
+                format!(
+                    "  ({} task{})",
+                    p.tasks,
+                    if p.tasks == 1 { "" } else { "s" }
+                ),
+                Style::default().fg(theme.muted),
+            ),
+        ]));
+    }
+    lines
+}
+
+fn render_insights(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    if app.insights.is_none() {
+        app.refresh_insights();
+    }
+    let range = app.stats_range.label();
+    let caption = Line::from(Span::styled(
+        format!("Range: {} [r]", range),
+        Style::default().fg(theme.muted),
+    ));
+
+    if area.width >= 100 {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Percentage(50),
+                Constraint::Length(3),
+                Constraint::Percentage(50),
+            ])
+            .split(area);
+        let mut left = vec![caption, Line::raw("")];
+        left.extend(quality_card(app, theme, cols[0].width as usize));
+        left.push(Line::raw(""));
+        left.extend(estimates_card(app, theme, cols[0].width as usize));
+        let mut right = vec![Line::raw(""), Line::raw("")];
+        right.extend(peak_card(app, theme));
+        f.render_widget(Paragraph::new(left), cols[0]);
+        f.render_widget(Paragraph::new(right), cols[2]);
+    } else {
+        let mut lines = vec![caption, Line::raw("")];
+        lines.extend(quality_card(app, theme, area.width as usize));
+        lines.push(Line::raw(""));
+        lines.extend(peak_card(app, theme));
+        lines.push(Line::raw(""));
+        lines.extend(estimates_card(app, theme, area.width as usize));
+        let max_scroll = (lines.len() as u16).saturating_sub(area.height);
+        app.insights_scroll = app.insights_scroll.min(max_scroll);
+        f.render_widget(Paragraph::new(lines).scroll((app.insights_scroll, 0)), area);
     }
 }

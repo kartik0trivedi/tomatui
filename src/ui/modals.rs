@@ -134,6 +134,7 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             ];
             f.render_widget(Paragraph::new(lines), inner);
         }
+        ModalState::GoalEditor(st) => render_goal_editor(f, app, st, theme, area),
         ModalState::CalendarPortEditor { buf } => {
             let popup = centered_rect(54, 8, area);
             f.render_widget(Clear, popup);
@@ -790,14 +791,14 @@ pub fn render(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 }
 
 fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
-    let popup = centered_rect(74, 20, area);
+    let popup = centered_rect(74, 21, area);
     f.render_widget(Clear, popup);
     let block = modal_block(" Keyboard & Mouse Shortcuts ", theme);
     let inner = block.inner(popup);
     f.render_widget(block, popup);
 
     let lines = vec![
-        Line::from(" 1-4 / T P H S / Tab   Jump to Time, Projects, History, Stats"),
+        Line::from(" 1-5 / T P H S G / Tab Jump to Time, Projects, History, Stats, Goals"),
         Line::from(" ,  /  Esc             Open Settings / Return from Settings"),
         Line::raw(""),
         Line::from(" Time:"),
@@ -810,7 +811,8 @@ fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
         Line::raw(""),
         Line::from(" Projects: ←→ panes · a Add · e Edit · Space Done · d×2 Del"),
         Line::from(" History : ←→ Space · a Log · e/Enter Edit · u Unassigned · d×2 Del"),
-        Line::from(" Stats   : ←→ Space [All, spaces] · r Cycle Range"),
+        Line::from(" Stats   : ←→ Space [All, spaces] · r Cycle Range · i Insights"),
+        Line::from(" Goals   : a Add · e/Enter Edit · Space Pause · d×2 Del"),
         Line::from(" CLI     : tomatui guide --json  |  tomatui import --json"),
         Line::raw(""),
         Line::from(Span::styled(
@@ -932,6 +934,146 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
         w,
         h,
     )
+}
+
+fn render_goal_editor(
+    f: &mut Frame,
+    app: &App,
+    st: &crate::app_goals::GoalEditorState,
+    theme: &Theme,
+    area: Rect,
+) {
+    use crate::app_goals::SCOPE_KINDS;
+    use crate::goals::Metric;
+
+    let show_name = st.scope_kind != 0;
+    // 9 content lines (+1 for the Space/project picker) + 2 border rows.
+    let height = if show_name { 12 } else { 11 };
+    let popup = centered_rect(72, height, area);
+    f.render_widget(Clear, popup);
+    let title = if st.edit_id.is_some() {
+        " Edit Goal "
+    } else {
+        " Add Goal "
+    };
+    let block = modal_block(title, theme);
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+
+    let label =
+        |t: &'static str| Span::styled(format!(" {:<10}: ", t), Style::default().fg(theme.muted));
+    // ◀ value ▶ chooser; highlighted when focused.
+    let chooser = |value: String, focused: bool| {
+        if focused {
+            Span::styled(
+                format!(" ◀ {} ▶ ", value),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.highlight)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled(format!("   {}   ", value), Style::default().fg(theme.fg))
+        }
+    };
+
+    let target_focused = st.focus == 2;
+    let target_sel = target_focused && app.modal_field_selected && !st.target_buf.is_empty();
+    let target_style = if target_sel {
+        Style::default()
+            .fg(theme.button_fg())
+            .bg(theme.primary)
+            .add_modifier(Modifier::BOLD)
+    } else if target_focused {
+        Style::default()
+            .fg(theme.fg)
+            .bg(theme.highlight)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.fg).bg(theme.highlight)
+    };
+    let target_hint = match st.metric {
+        Metric::FocusMins => "e.g. 90m, 4h, 2h30m",
+        Metric::Pomodoros => "completed pomodoros, 1–500",
+    };
+
+    let mut lines = vec![
+        Line::from(vec![
+            label("Period"),
+            chooser(st.period.label().to_string(), st.focus == 0),
+        ]),
+        Line::from(vec![
+            label("Measure"),
+            chooser(st.metric.label().to_string(), st.focus == 1),
+        ]),
+        Line::from(vec![
+            label("Target"),
+            Span::styled(
+                format!(
+                    " {}{} ",
+                    st.target_buf,
+                    if target_focused && !target_sel {
+                        "_"
+                    } else {
+                        ""
+                    }
+                ),
+                target_style,
+            ),
+            Span::styled(
+                format!("  {}", target_hint),
+                Style::default().fg(theme.muted),
+            ),
+        ]),
+        Line::raw(""),
+        Line::from(vec![
+            label("Counts"),
+            chooser(SCOPE_KINDS[st.scope_kind].to_string(), st.focus == 3),
+        ]),
+    ];
+    if show_name {
+        let choices = app.goal_scope_choices(st.scope_kind);
+        let value = if choices.is_empty() {
+            format!(
+                "(no {} yet)",
+                if st.scope_kind == 1 {
+                    "Spaces"
+                } else {
+                    "projects"
+                }
+            )
+        } else if st.scope_name.is_empty() {
+            "(choose with ←→)".to_string()
+        } else {
+            st.scope_name.clone()
+        };
+        let kind = if st.scope_kind == 1 {
+            "Space"
+        } else {
+            "Project"
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {:<10}: ", kind), Style::default().fg(theme.muted)),
+            chooser(value, st.focus == 4),
+        ]));
+    }
+    lines.push(Line::raw(""));
+    match &st.error {
+        Some(e) => lines.push(Line::from(Span::styled(
+            format!(" {}", e),
+            Style::default().fg(theme.warning),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            " Stopped-early sessions count toward focus time; breaks never do.",
+            Style::default().fg(theme.muted),
+        ))),
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        " ↑↓/Tab Field   ←→ Change   Enter Save   Esc Cancel",
+        Style::default().fg(theme.primary),
+    )));
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 #[cfg(test)]

@@ -187,6 +187,49 @@ pub enum Command {
     },
     /// Run a Model Context Protocol (MCP) server on stdio for AI agents
     Mcp,
+    /// Daily / weekly focus goals and live progress
+    Goals {
+        #[command(subcommand)]
+        action: Option<GoalCmd>,
+    },
+    /// Focus quality, peak hours, and estimate accuracy
+    Insights {
+        /// Range: today, week, month, year, all
+        #[arg(long, default_value = "week")]
+        range: String,
+        #[arg(long)]
+        space: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GoalCmd {
+    /// List goals with live progress (default)
+    List,
+    /// Add a goal, e.g. `tomatui goals add daily 4h` or `goals add weekly 20 --pomodoros --space Work`
+    Add {
+        /// daily or weekly
+        period: String,
+        /// Focus time (90m, 4h, 2h30m) or, with --pomodoros, a count
+        target: String,
+        /// Count completed pomodoros instead of focus time
+        #[arg(long)]
+        pomodoros: bool,
+        /// Only count sessions in this Space
+        #[arg(long, conflicts_with = "project")]
+        space: Option<String>,
+        /// Only count sessions in this project
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Remove a goal by id (or unique id prefix)
+    Remove { id: String },
+    /// Resume a paused goal
+    Enable { id: String },
+    /// Pause a goal without removing it
+    Disable { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -411,6 +454,8 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "hooks",
     "backup",
     "mcp",
+    "goals",
+    "insights",
     "help",
 ];
 
@@ -582,6 +627,27 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
         }
         Some(Command::Backup { action }) => {
             run_backup_cmd(db, action, json)?;
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Goals { action }) => {
+            run_goals_cmd(db, action.unwrap_or(GoalCmd::List), json)?;
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Insights {
+            range,
+            space,
+            project,
+        }) => {
+            let r = StatsRange::parse_user(&range).ok_or_else(|| {
+                format!("Invalid range '{}'. Use today|week|month|year|all.", range)
+            })?;
+            let report = crate::insights::build(db, r, space.as_deref(), project.as_deref())
+                .map_err(|e| e.to_string())?;
+            if json {
+                print_json(&serde_json::to_value(&report).unwrap());
+            } else {
+                print_insights(&report);
+            }
             Ok(CliDispatch::Handled)
         }
         Some(Command::Status) => {
@@ -875,9 +941,13 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                             &notes,
                         )
                         .map_err(|e| e.to_string())?;
+                    let reached = crate::goals::check_and_record(db, None);
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rec).unwrap());
                     } else {
+                        for g in &reached {
+                            println!("Goal reached: {} {}", g.period_label, g.goal.describe());
+                        }
                         println!(
                             "Logged {}m session ({}) -> {} / {}",
                             rec.actual_mins(),
@@ -1459,6 +1529,175 @@ fn run_backup_cmd(db: &Database, action: BackupCmd, json: bool) -> Result<(), St
     Ok(())
 }
 
+fn print_goal_progress(list: &[crate::goals::GoalProgress]) {
+    for p in list {
+        let mark = if p.reached {
+            "✓".to_string()
+        } else {
+            format!("{}%", p.pct)
+        };
+        println!(
+            "{:<8} {:<10} {}  {:<16} {:>4}  {}{}",
+            p.goal.id,
+            p.period_label,
+            crate::ui::segment_bar(p.pct, 16),
+            p.fraction(),
+            mark,
+            p.goal.describe(),
+            if p.goal.enabled { "" } else { "  [paused]" }
+        );
+    }
+}
+
+fn run_goals_cmd(db: &Database, action: GoalCmd, json: bool) -> Result<(), String> {
+    use crate::goals::{self, Goal, Metric, Period, Scope};
+    let mut list = db.load_goals();
+    let save = |list: &[Goal]| db.save_goals(list).map_err(|e| e.to_string());
+    match action {
+        GoalCmd::List => {
+            // Include the running TUI session, like the TUI itself does.
+            let live = goals::live_work_via_ipc(db);
+            let week_start = db.load_config().week_start;
+            let today = chrono::Local::now().date_naive();
+            let sessions = db
+                .list_sessions(&SessionFilter {
+                    from_date: Some(
+                        (today - chrono::Duration::days(7))
+                            .format("%Y-%m-%d")
+                            .to_string(),
+                    ),
+                    work_only: true,
+                    ..Default::default()
+                })
+                .map_err(|e| e.to_string())?;
+            let progress: Vec<_> = list
+                .iter()
+                .map(|g| goals::compute_progress(g, &sessions, live.as_ref(), today, week_start))
+                .collect();
+            goals::record_newly_reached(
+                db,
+                &progress
+                    .iter()
+                    .filter(|p| p.goal.enabled)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            if json {
+                print_json(&serde_json::json!({
+                    "week_start": goals::weekday_name(week_start),
+                    "goals": progress,
+                }));
+            } else if progress.is_empty() {
+                println!("No goals yet. Add one with `tomatui goals add daily 4h`, or press 5 in the TUI.");
+            } else {
+                print_goal_progress(&progress);
+            }
+        }
+        GoalCmd::Add {
+            period,
+            target,
+            pomodoros,
+            space,
+            project,
+        } => {
+            let period = Period::parse(&period)
+                .ok_or_else(|| format!("Invalid period '{}'. Use daily or weekly.", period))?;
+            let metric = if pomodoros {
+                Metric::Pomodoros
+            } else {
+                Metric::FocusMins
+            };
+            let target = goals::parse_target(metric, &target)?;
+            let scope = match (space, project) {
+                (Some(s), _) if !s.trim().is_empty() => Scope::Space(s.trim().to_string()),
+                (_, Some(p)) if !p.trim().is_empty() => Scope::Project(p.trim().to_string()),
+                _ => Scope::All,
+            };
+            let goal = Goal::new(period, metric, target, scope);
+            list.push(goal.clone());
+            save(&list)?;
+            if json {
+                print_json(&serde_json::json!({ "added": goal }));
+            } else {
+                println!("Added goal {}: {}", goal.id, goal.describe());
+            }
+        }
+        GoalCmd::Remove { id } => {
+            let idx = goals::find_goal_index(&list, &id)?;
+            let removed = list.remove(idx);
+            save(&list)?;
+            if json {
+                print_json(&serde_json::json!({ "removed": removed }));
+            } else {
+                println!("Removed goal {}: {}", removed.id, removed.describe());
+            }
+        }
+        GoalCmd::Enable { ref id } | GoalCmd::Disable { ref id } => {
+            let enable = matches!(action, GoalCmd::Enable { .. });
+            let idx = goals::find_goal_index(&list, id)?;
+            list[idx].enabled = enable;
+            save(&list)?;
+            if json {
+                print_json(&serde_json::json!({ "goal": list[idx] }));
+            } else {
+                println!(
+                    "Goal {} {}",
+                    list[idx].id,
+                    if enable { "enabled" } else { "paused" }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_insights(r: &crate::insights::InsightsReport) {
+    let scope = match (&r.space_filter, &r.project_filter) {
+        (Some(s), _) => format!(" · Space: {}", s),
+        (_, Some(p)) => format!(" · Project: {}", p),
+        _ => String::new(),
+    };
+    println!("Insights — {}{}\n", r.range.label(), scope);
+    let needs = |what: &str, have: u32, need: u32| {
+        println!("  needs {}+ {} in this range (have {})", need, what, have)
+    };
+    println!("Focus quality");
+    match &r.focus_quality.data {
+        Some(q) => println!(
+            "  {}% focused (not paused) · {} pauses/session · {}% of countdowns completed",
+            q.focus_ratio_pct, q.pauses_per_session, q.completion_rate_pct
+        ),
+        None => needs("work sessions", r.focus_quality.have, r.focus_quality.need),
+    }
+    println!("Peak hours");
+    match &r.peak_hours.data {
+        Some(p) => println!(
+            "  {} ({}% of your focus) · best day: {}",
+            crate::insights::hour_window_label(p.best_window_start),
+            p.best_window_pct,
+            p.best_weekday
+        ),
+        None => needs("work sessions", r.peak_hours.have, r.peak_hours.need),
+    }
+    println!("Estimates");
+    match &r.estimates.data {
+        Some(e) => {
+            println!(
+                "  tasks take {:.1}× your estimate (median)",
+                e.overall_ratio
+            );
+            for p in &e.by_project {
+                println!("  {:<20} {:.1}×  ({} tasks)", p.project, p.ratio, p.tasks);
+            }
+        }
+        None => needs(
+            "completed tasks with estimates",
+            r.estimates.have,
+            r.estimates.need,
+        ),
+    }
+}
+
 fn print_live_response(resp: &ipc::IpcResponse, json: bool) {
     if json {
         println!("{}", serde_json::to_string_pretty(resp).unwrap());
@@ -1485,6 +1724,7 @@ fn print_live_response(resp: &ipc::IpcResponse, json: bool) {
             live.progress_pct,
             ctx
         );
+        print_goal_progress(&live.goals);
     } else if let Some(ref msg) = resp.message {
         println!("{}", msg);
     }
@@ -1633,6 +1873,14 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
                 "description": "Manage shell commands fired on lifecycle events; hooks receive the event as JSON on stdin and TOMATUI_* environment variables"
             },
             {
+                "command": "tomatui goals [list] | goals add <daily|weekly> <TARGET> [--pomodoros] [--space <S>|--project <P>] | goals remove|enable|disable <ID> --json",
+                "description": "Daily/weekly focus goals with live progress (TARGET: 90m, 4h, 2h30m, or a pomodoro count); recording a goal_reached event when hit"
+            },
+            {
+                "command": "tomatui insights [--range today|week|month|year|all] [--space <S>] [--project <P>] --json",
+                "description": "Focus quality, peak focus hours, and estimate accuracy, with have/need data thresholds"
+            },
+            {
                 "command": "tomatui backup create [--out <PATH>]|list|restore <FILE> [--force]|auto [--on|--off] [--keep <N>] --json",
                 "description": "Create, list and restore consistent SQLite snapshots; daily automatic snapshots on TUI launch"
             }
@@ -1696,6 +1944,8 @@ EOF
 - `tomatui mcp` (Model Context Protocol server on stdio for AI agents)
 - `tomatui hooks add <EVENT|*> <COMMAND>` / `hooks list|events|remove|enable|disable|test` (shell commands on lifecycle events)
 - `tomatui backup create|list|restore <FILE>|auto --json` (SQLite snapshots)
+- `tomatui goals [list|add <daily|weekly> <TARGET>|remove|enable|disable] --json` (goals with live progress)
+- `tomatui insights [--range week] --json` (focus quality, peak hours, estimate accuracy)
 "#,
         version = env!("CARGO_PKG_VERSION"),
         db_path = db.path().display()

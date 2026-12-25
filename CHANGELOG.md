@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Restore checks integrity and that the file is a tomatui database, refuses while a TUI is running unless `--force`, takes a `pre-restore` safety snapshot first, and migrates older snapshots to the current schema.
 - **Windows Live Control**: `tomatui status` and `tomatui live ...` now work on Windows over a per-user named pipe (`\\.\pipe\tomatui-<user>.sock`). They previously only worked on macOS and Linux.
 
+- **Goals (new `5 Goals` tab)**: Daily or weekly goals for focus time (`4h`) or completed pomodoros, counting everything, one Space, or one project:
+  - Add, edit, pause and delete goals in the TUI (`a`, `e`/`Enter`, `Space`, `d`×2), or with `tomatui goals list|add|remove|enable|disable`.
+  - Live progress, including the running session, on the Time tab (main goal), the Stats overview (goals strip), and the Goals tab (with a per-day row for weekly goals).
+  - New **Week Starts On** setting (Monday by default).
+  - New `goal_reached` lifecycle event, recorded once per goal per period, with a desktop notification. Hooks can match it.
+  - `tomatui status --json` includes goal progress, and MCP adds `get_goals`, `set_goal` and `remove_goal`; `log_session` reports goals it completes.
+- **Insights (Stats → `i`)**: A new `[ Overview │ Insights ]` view in Stats that follows its range and Space filter:
+  - **Focus quality**: focused vs. paused time, pauses per session, countdown completion rate.
+  - **Peak hours**: focus by local start hour (using each session's own UTC offset), best 2-hour window and weekday.
+  - **Estimates**: median actual ÷ estimated pomodoros for completed tasks, overall and per project.
+  - Each insight waits for a minimum amount of data and says how much it has. Also `tomatui insights --json` and the MCP `get_insights` tool.
 - **Prebuilt Binaries**: Every release now ships ready-to-run binaries for Linux (x86_64, ARM64), macOS (Apple Silicon, Intel) and Windows (x86_64), plus a `SHA256SUMS` file. They're built by a new `release.yml` workflow when a version tag is pushed.
 - **Settings Rows**: **Daily Backups** (on/off), **Backups to Keep**, and a **Lifecycle Hooks** summary. CLI changes show up live while Settings is open.
 

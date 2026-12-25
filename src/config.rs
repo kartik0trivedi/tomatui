@@ -16,6 +16,8 @@ pub struct Config {
     pub theme: ThemeChoice,
     pub calendar_feed_enabled: bool,
     pub calendar_feed_port: u16,
+    /// First day of the week for weekly goals: 0 = Monday … 6 = Sunday.
+    pub week_start: u8,
 }
 
 impl Default for Config {
@@ -33,6 +35,7 @@ impl Default for Config {
             theme: ThemeChoice::default(),
             calendar_feed_enabled: false,
             calendar_feed_port: crate::ics_server::DEFAULT_CALENDAR_PORT,
+            week_start: 0,
         }
     }
 }
@@ -43,6 +46,7 @@ impl Config {
         self.short_break_mins = self.short_break_mins.clamp(1, 60);
         self.long_break_mins = self.long_break_mins.clamp(1, 90);
         self.long_break_interval = self.long_break_interval.clamp(1, 24);
+        self.week_start %= 7;
         if self.calendar_feed_port < 1024 {
             self.calendar_feed_port = crate::ics_server::DEFAULT_CALENDAR_PORT;
         }

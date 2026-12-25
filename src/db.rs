@@ -326,6 +326,17 @@ impl StatsRange {
         }
     }
 
+    /// First local day included in the range (`None` = all time).
+    pub fn start_date(&self, today: NaiveDate) -> Option<NaiveDate> {
+        match self {
+            Self::Today => Some(today),
+            Self::Week => Some(today - Duration::days(6)),
+            Self::Month => Some(today - Duration::days(29)),
+            Self::Year => Some(today - Duration::days(364)),
+            Self::All => None,
+        }
+    }
+
     pub fn parse_user(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "today" | "1d" => Some(Self::Today),
@@ -815,6 +826,28 @@ impl Database {
             .cloned()
             .collect();
         self.save_config_key("hooks", &clean)
+    }
+
+    /// Goals, stored under their own key (edited from the Goals tab, CLI and MCP).
+    pub fn load_goals(&self) -> Vec<crate::goals::Goal> {
+        self.load_config_key("goals").unwrap_or_default()
+    }
+
+    pub fn save_goals(&self, goals: &[crate::goals::Goal]) -> rusqlite::Result<()> {
+        self.save_config_key("goals", &goals)
+    }
+
+    /// Whether `goal_reached` was already recorded for this goal in this period.
+    pub fn goal_reached_recorded(&self, goal_id: &str, period_key: &str) -> rusqlite::Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM session_events
+                WHERE event_type = ?1
+                  AND json_extract(metadata_json, '$.goal_id') = ?2
+                  AND json_extract(metadata_json, '$.period_key') = ?3)",
+            params![crate::goals::GOAL_REACHED_EVENT, goal_id, period_key],
+            |r| r.get(0),
+        )
     }
 
     pub fn load_backup_settings(&self) -> crate::config::BackupSettings {
@@ -1901,13 +1934,7 @@ impl Database {
         })?;
 
         let today = Local::now().date_naive();
-        let range_start: Option<NaiveDate> = match range {
-            StatsRange::Today => Some(today),
-            StatsRange::Week => Some(today - Duration::days(6)),
-            StatsRange::Month => Some(today - Duration::days(29)),
-            StatsRange::Year => Some(today - Duration::days(364)),
-            StatsRange::All => None,
-        };
+        let range_start: Option<NaiveDate> = range.start_date(today);
 
         let mut today_sessions = 0u32;
         let mut today_secs = 0u32;

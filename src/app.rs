@@ -19,7 +19,16 @@ pub enum ActiveTab {
     Projects,
     History,
     Stats,
+    Goals,
     Settings,
+}
+
+/// Which lens the Stats tab shows (`i` toggles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatsView {
+    #[default]
+    Overview,
+    Insights,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +83,8 @@ pub enum ModalState {
     CalendarPortEditor {
         buf: String,
     },
+    /// Add or edit a goal from the Goals tab
+    GoalEditor(crate::app_goals::GoalEditorState),
     /// Log a retroactive/manual focus session from History (`a`)
     LogSession {
         focus: usize, // 0=space, 1=project, 2=activity, 3=duration(m), 4=when, 5=notes
@@ -93,6 +104,7 @@ pub enum PendingDelete {
     Project(ProjectId),
     Activity(ActivityId),
     Session(SessionId),
+    Goal(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -101,7 +113,10 @@ pub struct ClickTargets {
     pub tab_projects: Rect,
     pub tab_history: Rect,
     pub tab_stats: Rect,
+    pub tab_goals: Rect,
     pub tab_settings: Rect,
+    pub stats_overview_btn: Rect,
+    pub stats_insights_btn: Rect,
     pub opening_mode_timer_btn: Rect,
     pub opening_mode_track_btn: Rect,
     pub opening_project_row: Rect,
@@ -117,10 +132,13 @@ pub struct ClickTargets {
     pub projects_list_area: Rect,
     pub projects_act_area: Rect,
     pub settings_list_area: Rect,
+    pub goals_list_area: Rect,
+    /// Index of the first goal card drawn (the list scrolls to keep the selection visible).
+    pub goals_first_visible: usize,
 }
 
 /// Number of rows on the Settings screen (see `ui::settings_view`).
-pub const SETTINGS_ROWS: usize = 15;
+pub const SETTINGS_ROWS: usize = 16;
 
 pub struct App {
     pub db: Database,
@@ -172,6 +190,18 @@ pub struct App {
     pub stats_space_idx: usize, // 0 = All, 1..=spaces.len() = specific space
     pub stats_report: StatsReport,
     pub stats_view_report: StatsReport,
+
+    pub stats_view: StatsView,
+    pub insights: Option<crate::insights::InsightsReport>,
+    pub insights_scroll: u16,
+
+    // Goals (loaded from the DB; progress includes the live session)
+    pub goals: Vec<crate::goals::Goal>,
+    pub goal_sessions: Vec<SessionRecord>,
+    pub goal_progress: Vec<crate::goals::GoalProgress>,
+    pub selected_goal_idx: usize,
+    /// `goal_id@period_key` already recorded as reached (skips repeat DB checks).
+    pub reached_goal_keys: std::collections::HashSet<String>,
 
     pub settings_idx: usize,
     /// Cached from the DB (own key, also editable via `tomatui backup auto`).
@@ -255,6 +285,14 @@ impl App {
             stats_space_idx: 0,
             stats_report,
             stats_view_report,
+            stats_view: StatsView::Overview,
+            insights: None,
+            insights_scroll: 0,
+            goals: Vec::new(),
+            goal_sessions: Vec::new(),
+            goal_progress: Vec::new(),
+            selected_goal_idx: 0,
+            reached_goal_keys: Default::default(),
             settings_idx: 0,
             backup_settings: BackupSettings::default(),
             hooks_summary: (0, 0),
@@ -265,6 +303,7 @@ impl App {
             click_targets: ClickTargets::default(),
         };
         app.refresh_settings_extras();
+        app.reload_goals();
 
         app.refresh_data();
 
@@ -381,6 +420,8 @@ impl App {
         {
             self.stats_view_report = filtered;
         }
+        self.refresh_insights();
+        self.reload_goals();
     }
 
     pub fn persist_last_context(&self) {
@@ -414,6 +455,13 @@ impl App {
             activity: self.active_activity.as_ref().map(|a| a.name.clone()),
             note: self.active_note.clone(),
             active_session_id: self.active_session_id.clone(),
+            goals: self
+                .goal_progress
+                .iter()
+                .filter(|p| p.goal.enabled)
+                .cloned()
+                .collect(),
+            db_path: Some(self.db.path().display().to_string()),
         }
     }
 
@@ -822,6 +870,7 @@ impl App {
     pub fn on_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_timer();
+        self.tick_goals();
         // Pick up `tomatui backup auto` / `tomatui hooks` changes made from the CLI.
         if self.active_tab == ActiveTab::Settings && self.tick_count.is_multiple_of(10) {
             self.refresh_settings_extras();
@@ -1069,6 +1118,9 @@ impl App {
         } else if hit(self.click_targets.tab_stats) {
             self.switch_tab(ActiveTab::Stats);
             self.refresh_data();
+        } else if hit(self.click_targets.tab_goals) {
+            self.switch_tab(ActiveTab::Goals);
+            self.refresh_data();
         } else if hit(self.click_targets.tab_settings) {
             self.switch_tab(ActiveTab::Settings);
         } else {
@@ -1154,6 +1206,29 @@ impl App {
                         }
                     }
                 }
+                ActiveTab::Stats
+                    if hit(self.click_targets.stats_overview_btn)
+                        || hit(self.click_targets.stats_insights_btn) =>
+                {
+                    let want = if hit(self.click_targets.stats_insights_btn) {
+                        StatsView::Insights
+                    } else {
+                        StatsView::Overview
+                    };
+                    if self.stats_view != want {
+                        self.toggle_stats_view();
+                    }
+                }
+                ActiveTab::Goals => {
+                    if hit(self.click_targets.goals_list_area) {
+                        // Each goal card is 3 rows tall.
+                        let idx = self.click_targets.goals_first_visible
+                            + ((row - self.click_targets.goals_list_area.y) / 3) as usize;
+                        if idx < self.goals.len() {
+                            self.selected_goal_idx = idx;
+                        }
+                    }
+                }
                 ActiveTab::Stats => {
                     if let Some(&(_, idx)) = self
                         .click_targets
@@ -1184,6 +1259,10 @@ impl App {
             return;
         }
 
+        if matches!(self.modal, ModalState::GoalEditor(_)) {
+            self.handle_goal_editor_key(key);
+            return;
+        }
         if !matches!(self.modal, ModalState::None) {
             self.pending_delete = None;
             self.handle_modal_key(key);
@@ -1227,6 +1306,11 @@ impl App {
                 self.refresh_data();
                 return;
             }
+            KeyCode::Char('5') | KeyCode::Char('G') => {
+                self.switch_tab(ActiveTab::Goals);
+                self.refresh_data();
+                return;
+            }
             KeyCode::Char(',') => {
                 self.switch_tab(ActiveTab::Settings);
                 return;
@@ -1236,7 +1320,8 @@ impl App {
                     ActiveTab::Timer => ActiveTab::Projects,
                     ActiveTab::Projects => ActiveTab::History,
                     ActiveTab::History => ActiveTab::Stats,
-                    ActiveTab::Stats => ActiveTab::Settings,
+                    ActiveTab::Stats => ActiveTab::Goals,
+                    ActiveTab::Goals => ActiveTab::Settings,
                     ActiveTab::Settings => ActiveTab::Timer,
                 };
                 self.switch_tab(next);
@@ -1249,7 +1334,8 @@ impl App {
                     ActiveTab::Projects => ActiveTab::Timer,
                     ActiveTab::History => ActiveTab::Projects,
                     ActiveTab::Stats => ActiveTab::History,
-                    ActiveTab::Settings => ActiveTab::Stats,
+                    ActiveTab::Goals => ActiveTab::Stats,
+                    ActiveTab::Settings => ActiveTab::Goals,
                 };
                 self.switch_tab(prev);
                 self.refresh_data();
@@ -1263,6 +1349,7 @@ impl App {
             ActiveTab::Projects => self.handle_projects_key(key),
             ActiveTab::History => self.handle_history_key(key),
             ActiveTab::Stats => self.handle_stats_key(key),
+            ActiveTab::Goals => self.handle_goals_key(key),
             ActiveTab::Settings => self.handle_settings_key(key),
         }
     }
@@ -1709,6 +1796,13 @@ impl App {
                 self.stats_range = self.stats_range.next();
                 self.refresh_data();
             }
+            KeyCode::Char('i') => self.toggle_stats_view(),
+            KeyCode::Down | KeyCode::Char('j') if self.stats_view == StatsView::Insights => {
+                self.insights_scroll = self.insights_scroll.saturating_add(1).min(40);
+            }
+            KeyCode::Up | KeyCode::Char('k') if self.stats_view == StatsView::Insights => {
+                self.insights_scroll = self.insights_scroll.saturating_sub(1);
+            }
             _ => {}
         }
     }
@@ -1860,6 +1954,13 @@ impl App {
                 self.set_status("Manage hooks from the CLI: tomatui hooks list | add | test");
                 return;
             }
+            15 => {
+                self.config.week_start =
+                    (self.config.week_start as i32 + delta).rem_euclid(7) as u8;
+                let _ = self.db.save_config(&self.config);
+                self.reload_goals();
+                return;
+            }
             _ => {}
         }
         let _ = self.db.save_config(&self.config);
@@ -1871,6 +1972,8 @@ impl App {
         let mut modal = std::mem::replace(&mut self.modal, ModalState::None);
         match &mut modal {
             ModalState::None => {}
+            // Handled in `handle_goal_editor_key` before we get here.
+            ModalState::GoalEditor(_) => self.modal = modal,
             ModalState::Help => {
                 if matches!(
                     key.code,

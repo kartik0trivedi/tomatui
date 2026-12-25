@@ -39,6 +39,12 @@ pub struct LiveStatus {
     pub activity: Option<String>,
     pub note: String,
     pub active_session_id: Option<SessionId>,
+    /// Progress for every enabled goal, including the running session.
+    #[serde(default)]
+    pub goals: Vec<crate::goals::GoalProgress>,
+    /// Database the TUI is using (lets clients ignore a TUI on another database).
+    #[serde(default)]
+    pub db_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,6 +468,8 @@ mod tests {
                         activity: None,
                         note: String::new(),
                         active_session_id: None,
+                        goals: Vec::new(),
+                        db_path: None,
                     }),
                 }
             });

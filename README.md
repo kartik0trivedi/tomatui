@@ -23,6 +23,31 @@ A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed
 
 ## Installation
 
+### Option 1: Download a Prebuilt Binary (No Rust Needed)
+
+Starting with v0.5.0, every [GitHub release](https://github.com/kartik0trivedi/tomatui/releases) includes ready-to-run binaries:
+
+| Platform | File |
+| :--- | :--- |
+| Linux (x86_64) | `tomatui-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux (ARM64) | `tomatui-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS (Apple Silicon) | `tomatui-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS (Intel) | `tomatui-<version>-x86_64-apple-darwin.tar.gz` |
+| Windows (x86_64) | `tomatui-<version>-x86_64-pc-windows-msvc.zip` |
+
+```bash
+# Example: Linux x86_64
+tar -xzf tomatui-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p ~/.local/bin && mv tomatui-v0.5.0-x86_64-unknown-linux-gnu/tomatui ~/.local/bin/
+tomatui --version
+```
+
+- Each release also has a `SHA256SUMS` file for checking downloads (`sha256sum -c SHA256SUMS --ignore-missing`).
+- **Linux**: the binary needs the ALSA runtime library. Most desktops already have it; if not, install `alsa-lib` (Fedora), `libasound2` (Debian/Ubuntu), or `alsa-lib` (Arch). You don't need the `-devel`/`-dev` headers.
+- **macOS**: binaries aren't notarized yet. If macOS blocks the first launch, run `xattr -d com.apple.quarantine ~/.local/bin/tomatui`.
+
+To build from source instead, follow the prerequisites and Options 2–3 below.
+
 ### Prerequisites
 - **Rust & Cargo**: Install via [rustup](https://rustup.rs) (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`).
 - **SQLite**: Bundled automatically inside the binary — no separate SQLite installation required.
@@ -36,7 +61,7 @@ A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed
 
     If the build fails with `Package alsa was not found in the pkg-config search path`, the ALSA headers are missing — install the package above for your distro and re-run the install command.
 
-### Option 1: Install Globally from GitHub (Recommended)
+### Option 2: Install Globally from GitHub
 
 ```bash
 cargo install --git https://github.com/kartik0trivedi/tomatui
@@ -44,7 +69,7 @@ cargo install --git https://github.com/kartik0trivedi/tomatui
 
 Cargo automatically downloads and compiles all Rust dependencies (including bundled SQLite) and installs the `tomatui` binary to `~/.cargo/bin/tomatui`.
 
-### Option 2: Install from Local Clone
+### Option 3: Install from Local Clone
 
 ```bash
 git clone https://github.com/kartik0trivedi/tomatui.git

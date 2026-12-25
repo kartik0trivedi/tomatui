@@ -22,8 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Restore checks integrity and that the file is a tomatui database, refuses while a TUI is running unless `--force`, takes a `pre-restore` safety snapshot first, and migrates older snapshots to the current schema.
 - **Windows Live Control**: `tomatui status` and `tomatui live ...` now work on Windows over a per-user named pipe (`\\.\pipe\tomatui-<user>.sock`). They previously only worked on macOS and Linux.
 
+- **Prebuilt Binaries**: Every release now ships ready-to-run binaries for Linux (x86_64, ARM64), macOS (Apple Silicon, Intel) and Windows (x86_64), plus a `SHA256SUMS` file. They're built by a new `release.yml` workflow when a version tag is pushed.
+- **Settings Rows**: **Daily Backups** (on/off), **Backups to Keep**, and a **Lifecycle Hooks** summary. CLI changes show up live while Settings is open.
+
 ### Changed
 - CI now also builds and tests on Windows.
+- Hooks and backup settings are stored under their own config keys. Hooks are read fresh for each event, so hooks added from the CLI apply to an already-running TUI right away, and changing a TUI setting can no longer overwrite them.
 
 ## [0.4.1] - 2026-12-25
 

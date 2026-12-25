@@ -28,7 +28,12 @@ A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed
 - **OS Build Dependencies**:
   - **macOS**: None beyond Xcode Command Line Tools (`xcode-select --install`).
   - **Windows**: None beyond standard Rust toolchain.
-  - **Linux**: Audio headers (`sudo apt install -y libasound2-dev pkg-config` on Debian/Ubuntu, or `sudo pacman -S alsa-lib pkgconf` on Arch).
+  - **Linux**: A C compiler, `pkg-config`, and the ALSA audio development headers (required by the audio backend):
+    - **Debian / Ubuntu**: `sudo apt install -y build-essential pkg-config libasound2-dev`
+    - **Fedora / RHEL**: `sudo dnf install -y gcc pkgconf-pkg-config alsa-lib-devel`
+    - **Arch**: `sudo pacman -S --needed base-devel alsa-lib pkgconf`
+
+    If the build fails with `Package alsa was not found in the pkg-config search path`, the ALSA headers are missing — install the package above for your distro and re-run the install command.
 
 ### Option 1: Install Globally from GitHub (Recommended)
 

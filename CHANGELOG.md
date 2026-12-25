@@ -5,6 +5,26 @@ All notable changes to `tomatui` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **MCP Server (`tomatui mcp`)**: A built-in [Model Context Protocol](https://modelcontextprotocol.io) server on stdio (JSON-RPC 2.0, no SDK dependency) so Claude and other MCP clients can use tomatui natively:
+  - Live control tools: `live_status`, `live_control` (`pause` / `resume` / `toggle` / `skip` / `stop`), `live_switch`.
+  - Data tools: `list_projects`, `list_activities`, `list_sessions`, `get_stats`, `list_events`, `get_guide`.
+  - Change tools: `log_session`, `add_project`, `add_activity`, `toggle_activity`, `create_backup`.
+- **Lifecycle Hooks (`tomatui hooks`)**: Run your own shell commands on any lifecycle event (`session_started`, `paused`, `completed`, `context_switched`, ... or `*`):
+  - `hooks list | events | add <EVENT> <COMMAND> | remove | enable | disable | test <EVENT>`.
+  - Each hook gets the event as JSON on stdin plus `TOMATUI_EVENT`, `TOMATUI_SESSION_ID`, `TOMATUI_SPACE`, `TOMATUI_PROJECT`, `TOMATUI_ACTIVITY`, `TOMATUI_PHASE`, `TOMATUI_DELTA_SECS`, `TOMATUI_OCCURRED_AT` and `TOMATUI_EVENT_JSON`.
+  - Hooks run in the background (never blocking the timer), are killed after 30s, and log output to `hooks.log` next to the database. Events caused by a hook's own `tomatui` commands don't re-trigger hooks, and `TOMATUI_NO_HOOKS=1` turns them off.
+- **Backups (`tomatui backup`)**: Consistent SQLite snapshots using the online backup API (safe while the TUI is running):
+  - `backup create [--out <PATH>]`, `backup list`, `backup restore <FILE> [--force]`, `backup auto [--on|--off] [--keep <N>]`.
+  - Automatic daily snapshot on TUI launch (on by default, keeps the newest 7).
+  - Restore checks integrity and that the file is a tomatui database, refuses while a TUI is running unless `--force`, takes a `pre-restore` safety snapshot first, and migrates older snapshots to the current schema.
+- **Windows Live Control**: `tomatui status` and `tomatui live ...` now work on Windows over a per-user named pipe (`\\.\pipe\tomatui-<user>.sock`). They previously only worked on macOS and Linux.
+
+### Changed
+- CI now also builds and tests on Windows.
+
 ## [0.4.1] - 2026-12-25
 
 ### Added

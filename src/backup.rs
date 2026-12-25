@@ -5,7 +5,7 @@
 //! next to the database:
 //!
 //! - `tomatui-YYYYMMDD-HHMMSS.db`       — manual (`tomatui backup create`), never pruned
-//! - `tomatui-auto-YYYYMMDD-HHMMSS.db`  — automatic (daily on TUI launch), pruned to `auto_backup_keep`
+//! - `tomatui-auto-YYYYMMDD-HHMMSS.db`  — automatic (daily on TUI launch), pruned to the configured keep count
 //! - `tomatui-pre-restore-…db`          — safety snapshot taken before every restore, never pruned
 
 use crate::db::Database;
@@ -178,8 +178,8 @@ pub fn prune_auto(db: &Database, keep: usize) -> Result<Vec<PathBuf>, String> {
 /// Takes today's automatic snapshot if enabled and none exists yet, then prunes.
 /// Returns the new snapshot, if one was taken.
 pub fn auto_backup_if_due(db: &Database) -> Result<Option<BackupInfo>, String> {
-    let cfg = db.load_config();
-    if !cfg.auto_backup || db.path() == Path::new(":memory:") {
+    let settings = db.load_backup_settings();
+    if !settings.enabled || db.path() == Path::new(":memory:") {
         return Ok(None);
     }
     let today = Local::now().date_naive();
@@ -190,7 +190,7 @@ pub fn auto_backup_if_due(db: &Database) -> Result<Option<BackupInfo>, String> {
         return Ok(None);
     }
     let info = create(db, None, BackupKind::Auto)?;
-    prune_auto(db, cfg.auto_backup_keep as usize)?;
+    prune_auto(db, settings.keep as usize)?;
     Ok(Some(info))
 }
 

@@ -451,8 +451,6 @@ pub struct ImportSummary {
 pub struct Database {
     conn: Connection,
     path: PathBuf,
-    /// Cached copy of `Config::hooks`, refreshed by `save_config`.
-    hooks: std::cell::RefCell<Vec<crate::hooks::HookSpec>>,
 }
 
 impl Database {
@@ -594,10 +592,8 @@ impl Database {
         let db = Self {
             conn,
             path: path_buf,
-            hooks: Default::default(),
         };
         db.migrate()?;
-        db.reload_hooks();
         Ok(db)
     }
 
@@ -607,7 +603,6 @@ impl Database {
         let db = Self {
             conn,
             path: PathBuf::from(":memory:"),
-            hooks: Default::default(),
         };
         db.migrate()?;
         Ok(db)
@@ -642,7 +637,6 @@ impl Database {
         )?;
         drop(target);
         self.migrate()?;
-        self.reload_hooks();
         Ok(())
     }
 
@@ -781,13 +775,62 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
         )?;
-        *self.hooks.borrow_mut() = clean.hooks;
         Ok(())
     }
 
-    /// Re-reads the hook list from the stored config (e.g. after a restore).
-    pub fn reload_hooks(&self) {
-        *self.hooks.borrow_mut() = self.load_config().hooks;
+    fn load_config_key<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM app_config WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|json| serde_json::from_str(&json).ok())
+    }
+
+    fn save_config_key<T: Serialize>(&self, key: &str, value: &T) -> rusqlite::Result<()> {
+        let json = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+        self.conn.execute(
+            "INSERT INTO app_config (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, json],
+        )?;
+        Ok(())
+    }
+
+    /// Lifecycle hooks, read fresh from the database on every call so hooks
+    /// added from the CLI apply to an already-running TUI immediately.
+    pub fn load_hooks(&self) -> Vec<crate::hooks::HookSpec> {
+        self.load_config_key("hooks").unwrap_or_default()
+    }
+
+    pub fn save_hooks(&self, hooks: &[crate::hooks::HookSpec]) -> rusqlite::Result<()> {
+        let clean: Vec<_> = hooks
+            .iter()
+            .filter(|h| !h.command.trim().is_empty())
+            .cloned()
+            .collect();
+        self.save_config_key("hooks", &clean)
+    }
+
+    pub fn load_backup_settings(&self) -> crate::config::BackupSettings {
+        let mut s: crate::config::BackupSettings =
+            self.load_config_key("backup").unwrap_or_default();
+        s.sanitize();
+        s
+    }
+
+    pub fn save_backup_settings(
+        &self,
+        settings: &crate::config::BackupSettings,
+    ) -> rusqlite::Result<()> {
+        let mut clean = *settings;
+        clean.sanitize();
+        self.save_config_key("backup", &clean)
     }
 
     pub fn save_last_context(
@@ -1660,9 +1703,11 @@ impl Database {
         metadata: Option<serde_json::Value>,
         occurred_at: String,
     ) {
-        let hooks = self.hooks.borrow();
-        if !hooks.iter().any(|h| h.matches(event_type)) || !crate::hooks::hooks_allowed_in_process()
-        {
+        if !crate::hooks::hooks_allowed_in_process() {
+            return;
+        }
+        let hooks = self.load_hooks();
+        if !hooks.iter().any(|h| h.matches(event_type)) {
             return;
         }
         let session = session_id
@@ -2581,5 +2626,38 @@ mod tests {
         assert_eq!(apple_term.terminal, "Apple Terminal");
         assert_eq!(apple_term.multiplexer.as_deref(), Some("zellij"));
         assert!(apple_term.ssh);
+    }
+
+    #[test]
+    fn test_hooks_and_backup_settings_survive_tui_config_saves() {
+        let dir = std::env::temp_dir().join(format!("tomatui_cfgkeys_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        // Two handles: the running TUI and a CLI invocation.
+        let tui = Database::open(&path).unwrap();
+        let tui_config = tui.load_config();
+        let cli = Database::open(&path).unwrap();
+
+        cli.save_hooks(&[crate::hooks::HookSpec {
+            event: "completed".into(),
+            command: "true".into(),
+            enabled: true,
+        }])
+        .unwrap();
+        cli.save_backup_settings(&crate::config::BackupSettings {
+            enabled: false,
+            keep: 3,
+        })
+        .unwrap();
+
+        // The TUI saves its (older) in-memory config, e.g. after a Settings change.
+        tui.save_config(&tui_config).unwrap();
+
+        // The running TUI sees the CLI's changes without restarting, and nothing was clobbered.
+        assert_eq!(tui.load_hooks().len(), 1);
+        let b = tui.load_backup_settings();
+        assert!(!b.enabled);
+        assert_eq!(b.keep, 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

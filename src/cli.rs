@@ -1219,12 +1219,12 @@ fn print_json(v: &serde_json::Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap());
 }
 
-fn hook_index(cfg: &crate::config::Config, number: usize) -> Result<usize, String> {
-    if number == 0 || number > cfg.hooks.len() {
+fn hook_index(hooks: &[crate::hooks::HookSpec], number: usize) -> Result<usize, String> {
+    if number == 0 || number > hooks.len() {
         return Err(format!(
             "No hook #{} (see `tomatui hooks list`; {} configured)",
             number,
-            cfg.hooks.len()
+            hooks.len()
         ));
     }
     Ok(number - 1)
@@ -1232,18 +1232,18 @@ fn hook_index(cfg: &crate::config::Config, number: usize) -> Result<usize, Strin
 
 fn run_hooks_cmd(db: &Database, action: HookCmd, json: bool) -> Result<(), String> {
     use crate::hooks::{self, HookSpec};
-    let mut cfg = db.load_config();
-    let save = |cfg: &crate::config::Config| db.save_config(cfg).map_err(|e| e.to_string());
+    let mut list = db.load_hooks();
+    let save = |list: &[HookSpec]| db.save_hooks(list).map_err(|e| e.to_string());
     match action {
         HookCmd::List => {
             if json {
-                print_json(&serde_json::json!({ "hooks": cfg.hooks }));
-            } else if cfg.hooks.is_empty() {
+                print_json(&serde_json::json!({ "hooks": list }));
+            } else if list.is_empty() {
                 println!(
                     "No hooks configured. Add one with `tomatui hooks add <EVENT> <COMMAND>`."
                 );
             } else {
-                for (i, h) in cfg.hooks.iter().enumerate() {
+                for (i, h) in list.iter().enumerate() {
                     let state = if h.enabled { "" } else { "  [disabled]" };
                     println!("{:>2}. {:<18} {}{}", i + 1, h.event, h.command, state);
                 }
@@ -1274,14 +1274,14 @@ fn run_hooks_cmd(db: &Database, action: HookCmd, json: bool) -> Result<(), Strin
                 command,
                 enabled: true,
             };
-            cfg.hooks.push(hook.clone());
-            save(&cfg)?;
+            list.push(hook.clone());
+            save(&list)?;
             if json {
-                print_json(&serde_json::json!({ "added": hook, "number": cfg.hooks.len() }));
+                print_json(&serde_json::json!({ "added": hook, "number": list.len() }));
             } else {
                 println!(
                     "Added hook #{}: {} → {}",
-                    cfg.hooks.len(),
+                    list.len(),
                     hook.event,
                     hook.command
                 );
@@ -1296,9 +1296,9 @@ fn run_hooks_cmd(db: &Database, action: HookCmd, json: bool) -> Result<(), Strin
             }
         }
         HookCmd::Remove { number } => {
-            let idx = hook_index(&cfg, number)?;
-            let removed = cfg.hooks.remove(idx);
-            save(&cfg)?;
+            let idx = hook_index(&list, number)?;
+            let removed = list.remove(idx);
+            save(&list)?;
             if json {
                 print_json(&serde_json::json!({ "removed": removed }));
             } else {
@@ -1310,11 +1310,11 @@ fn run_hooks_cmd(db: &Database, action: HookCmd, json: bool) -> Result<(), Strin
         }
         HookCmd::Enable { number } | HookCmd::Disable { number } => {
             let enable = matches!(action, HookCmd::Enable { .. });
-            let idx = hook_index(&cfg, number)?;
-            cfg.hooks[idx].enabled = enable;
-            save(&cfg)?;
+            let idx = hook_index(&list, number)?;
+            list[idx].enabled = enable;
+            save(&list)?;
             if json {
-                print_json(&serde_json::json!({ "hook": cfg.hooks[idx], "number": number }));
+                print_json(&serde_json::json!({ "hook": list[idx], "number": number }));
             } else {
                 println!(
                     "Hook #{} {}",
@@ -1347,7 +1347,7 @@ fn run_hooks_cmd(db: &Database, action: HookCmd, json: bool) -> Result<(), Strin
                 metadata: Some(serde_json::json!({ "test": true })),
                 session: recent.and_then(|r| serde_json::to_value(r).ok()),
             };
-            let results = hooks::run_test(&cfg.hooks, &payload);
+            let results = hooks::run_test(&list, &payload);
             if json {
                 print_json(&serde_json::json!({ "event": event, "results": results }));
             } else if results.is_empty() {
@@ -1425,31 +1425,32 @@ fn run_backup_cmd(db: &Database, action: BackupCmd, json: bool) -> Result<(), St
             }
         }
         BackupCmd::Auto { on, off, keep } => {
-            let mut cfg = db.load_config();
+            let mut settings = db.load_backup_settings();
             if on || off || keep.is_some() {
                 if on {
-                    cfg.auto_backup = true;
+                    settings.enabled = true;
                 }
                 if off {
-                    cfg.auto_backup = false;
+                    settings.enabled = false;
                 }
                 if let Some(k) = keep {
-                    cfg.auto_backup_keep = k;
+                    settings.keep = k;
                 }
-                db.save_config(&cfg).map_err(|e| e.to_string())?;
-                cfg = db.load_config();
+                db.save_backup_settings(&settings)
+                    .map_err(|e| e.to_string())?;
+                settings = db.load_backup_settings();
             }
             if json {
                 print_json(&serde_json::json!({
-                    "enabled": cfg.auto_backup,
-                    "keep": cfg.auto_backup_keep,
+                    "enabled": settings.enabled,
+                    "keep": settings.keep,
                     "dir": backup::backups_dir(db)?,
                 }));
             } else {
                 println!(
                     "Automatic daily backups: {} (keeping {}) in {}",
-                    if cfg.auto_backup { "on" } else { "off" },
-                    cfg.auto_backup_keep,
+                    if settings.enabled { "on" } else { "off" },
+                    settings.keep,
                     backup::backups_dir(db)?.display()
                 );
             }

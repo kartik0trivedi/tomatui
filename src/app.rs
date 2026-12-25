@@ -1,6 +1,6 @@
 use crate::audio;
 use crate::cli::LaunchOptions;
-use crate::config::Config;
+use crate::config::{BackupSettings, Config};
 use crate::db::{
     parse_manual_start_time, Activity, Database, Project, SessionFilter, SessionFinishMeta,
     SessionRecord, SessionStartMeta, SessionStatus, StatsRange, StatsReport,
@@ -119,6 +119,9 @@ pub struct ClickTargets {
     pub settings_list_area: Rect,
 }
 
+/// Number of rows on the Settings screen (see `ui::settings_view`).
+pub const SETTINGS_ROWS: usize = 15;
+
 pub struct App {
     pub db: Database,
     pub config: Config,
@@ -171,6 +174,10 @@ pub struct App {
     pub stats_view_report: StatsReport,
 
     pub settings_idx: usize,
+    /// Cached from the DB (own key, also editable via `tomatui backup auto`).
+    pub backup_settings: BackupSettings,
+    /// (enabled, total) hooks, cached from the DB for the Settings screen.
+    pub hooks_summary: (usize, usize),
     pub pending_delete: Option<PendingDelete>,
     pub status_message: Option<String>,
     pub status_ticks: usize,
@@ -249,12 +256,15 @@ impl App {
             stats_report,
             stats_view_report,
             settings_idx: 0,
+            backup_settings: BackupSettings::default(),
+            hooks_summary: (0, 0),
             pending_delete: None,
             status_message: None,
             status_ticks: 0,
             tick_count: 0,
             click_targets: ClickTargets::default(),
         };
+        app.refresh_settings_extras();
 
         app.refresh_data();
 
@@ -812,6 +822,10 @@ impl App {
     pub fn on_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_timer();
+        // Pick up `tomatui backup auto` / `tomatui hooks` changes made from the CLI.
+        if self.active_tab == ActiveTab::Settings && self.tick_count.is_multiple_of(10) {
+            self.refresh_settings_extras();
+        }
         if self.status_ticks > 0 {
             self.status_ticks -= 1;
             if self.status_ticks == 0 {
@@ -1154,7 +1168,7 @@ impl App {
                 ActiveTab::Settings => {
                     if hit(self.click_targets.settings_list_area) {
                         let idx = (row - self.click_targets.settings_list_area.y) as usize;
-                        if idx < 12 {
+                        if idx < SETTINGS_ROWS {
                             self.settings_idx = idx;
                         }
                     }
@@ -1707,8 +1721,15 @@ impl App {
         }
     }
 
+    /// Reloads settings that live outside `Config` (backups, hooks).
+    pub fn refresh_settings_extras(&mut self) {
+        self.backup_settings = self.db.load_backup_settings();
+        let hooks = self.db.load_hooks();
+        self.hooks_summary = (hooks.iter().filter(|h| h.enabled).count(), hooks.len());
+    }
+
     fn handle_settings_key(&mut self, key: KeyEvent) {
-        const TOTAL_ITEMS: usize = 12;
+        const TOTAL_ITEMS: usize = SETTINGS_ROWS;
         match key.code {
             KeyCode::Esc => {
                 let target = if self.previous_tab == ActiveTab::Settings {
@@ -1817,6 +1838,27 @@ impl App {
                 } else {
                     self.set_status("Local calendar feed stopped");
                 }
+            }
+            12 => {
+                self.backup_settings.enabled = !self.backup_settings.enabled;
+                let _ = self.db.save_backup_settings(&self.backup_settings);
+                self.set_status(if self.backup_settings.enabled {
+                    "Daily backups on (taken when tomatui launches)"
+                } else {
+                    "Daily backups off"
+                });
+                return;
+            }
+            13 => {
+                self.backup_settings.keep = (self.backup_settings.keep as i32 + delta)
+                    .clamp(1, BackupSettings::MAX_KEEP as i32)
+                    as u32;
+                let _ = self.db.save_backup_settings(&self.backup_settings);
+                return;
+            }
+            14 => {
+                self.set_status("Manage hooks from the CLI: tomatui hooks list | add | test");
+                return;
             }
             _ => {}
         }

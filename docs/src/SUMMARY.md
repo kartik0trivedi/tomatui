@@ -25,7 +25,7 @@
 
 - [Command line](automation/cli.md)
 - [Hooks](automation/hooks.md)
-- [MCP server for AI agents](automation/mcp.md)
+- [Using tomatui with AI](automation/mcp.md)
 - [Backups](automation/backups.md)
 - [Calendar feed](automation/calendar.md)
 

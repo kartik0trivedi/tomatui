@@ -113,7 +113,15 @@ fn test_live_goal_progress_and_reached_event() {
     .unwrap();
     db.log_manual_session(
         25,
-        chrono::Utc::now() - chrono::Duration::minutes(40),
+        // Early today, so the test also passes just after midnight.
+        chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(0, 1, 0)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap()
+            .with_timezone(&chrono::Utc),
         None,
         None,
         SessionStatus::Completed,

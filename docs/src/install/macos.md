@@ -17,7 +17,11 @@ The binaries aren't notarized yet. If macOS blocks the first launch, run:
 xattr -d com.apple.quarantine ~/.local/bin/tomatui
 ```
 
-<!-- TODO: PATH note for ~/.local/bin on a fresh Mac (zsh). -->
+If you get `command not found`, `~/.local/bin` isn't on your `PATH` yet. Add it and open a new terminal:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
 
 ## Build from source
 
@@ -28,5 +32,3 @@ xattr -d com.apple.quarantine ~/.local/bin/tomatui
    ```bash
    cargo install --git https://github.com/kartik0trivedi/tomatui --locked
    ```
-
-<!-- TODO: Homebrew tap, once there is one. -->

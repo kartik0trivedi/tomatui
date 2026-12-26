@@ -28,7 +28,23 @@ Weeks start on Monday. To change that, open Settings (`,`) and set **Week Starts
 
 ## When you reach a goal
 
-<!-- TODO: notification, the goal_reached event, hook example. -->
+The bar turns green with a ✓, and tomatui shows a desktop notification. This happens once per goal in each day or week, so raising the target later doesn't notify you twice for the same period.
+
+Reaching a goal also records a `goal_reached` event, which you can use to run your own command:
+
+```bash
+tomatui hooks add goal_reached 'say "Goal reached"'                          # macOS
+tomatui hooks add goal_reached 'notify-send "Goal reached: $TOMATUI_EVENT"'   # Linux
+```
+
+See [Hooks](../automation/hooks.md) for more.
+
+## Where progress shows up
+
+- **Time tab**: your main goal, under the plan. That's the first daily goal, or the first weekly one if you have no daily goals.
+- **Stats**: every active goal, in the Goals strip.
+- **Goals tab**: every goal, including paused ones. Weekly goals show a dot for each day you worked.
+- **`tomatui status`** and the MCP server's `get_goals` tool, so scripts and AI assistants can check progress too.
 
 ## From the command line
 

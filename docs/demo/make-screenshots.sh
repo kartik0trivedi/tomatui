@@ -10,13 +10,15 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-work="$(mktemp -d)"
+# A fixed, short path: it shows up in the Settings screenshot.
+work=/tmp/tomatui-demo
+rm -rf "$work" && mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 
 bin="${TOMATUI_BIN:-tomatui}"
 bindir="$(cd "$(dirname "$(command -v "$bin")")" && pwd)"
 
-export DEMO_DB="$work/demo.db"
+export DEMO_DB="$work/tomatui.db"
 export TOMATUI_SOCK="$work/demo.sock"
 export TOMATUI_NO_HOOKS=1
 export PATH="$bindir:$PATH"

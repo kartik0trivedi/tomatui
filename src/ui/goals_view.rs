@@ -10,8 +10,8 @@ use ratatui::{
     Frame,
 };
 
-/// Rows per goal card: title, bar, weekly days (or spacer).
-const CARD_ROWS: u16 = 3;
+/// Rows per goal card: title, bar, weekly days (or blank), spacer.
+pub const CARD_ROWS: u16 = 4;
 
 pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let rows = Layout::default()
@@ -171,9 +171,17 @@ fn goal_card<'a>(
     let third = if p.goal.period == Period::Weekly {
         week_days_line(p, week_start, today, theme)
     } else {
-        Line::raw("")
+        Line::from(Span::styled(
+            "  resets at midnight",
+            Style::default().fg(theme.muted),
+        ))
     };
-    vec![Line::from(title), Line::from(progress), third]
+    vec![
+        Line::from(title),
+        Line::from(progress),
+        third,
+        Line::raw(""),
+    ]
 }
 
 /// "  Mo ● Tu ● We ○ Th · …": filled = worked that day, ○ = today with nothing

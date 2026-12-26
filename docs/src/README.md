@@ -1,4 +1,4 @@
-# tomatui
+<p align="center"><img src="images/logo.svg" alt="tomatui: Pomodoro timer for your terminal and agents" width="640"></p>
 
 A clean, offline-first Pomodoro timer for your terminal, with a CLI that scripts and AI agents can drive.
 

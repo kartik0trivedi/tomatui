@@ -1,6 +1,6 @@
 [book]
 title = "tomatui"
-description = "A Pomodoro timer for your terminal and your agents"
+description = "tomatui user guide: a Pomodoro timer and time tracker for the terminal (TUI and CLI) on macOS, Linux and Windows, with stats, goals, hooks and an MCP server for AI agents."
 authors = ["Kartik Trivedi"]
 language = "en"
 src = "src"

@@ -1,6 +1,6 @@
-<p align="center">
-  <img src="assets/logo-light.svg" alt="tomatui — Pomodoro timer for your terminal and agents" width="760" />
-</p>
+<h1 align="center">
+  <img src="assets/logo-light.svg" alt="tomatui: Pomodoro timer and time tracker for the terminal" width="760" />
+</h1>
 
 <p align="center">
   <a href="https://github.com/kartik0trivedi/tomatui/actions/workflows/ci.yml"><img src="https://github.com/kartik0trivedi/tomatui/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -10,15 +10,15 @@
   <a href="https://kartiktrivedi.in/tomatui/"><img src="https://img.shields.io/badge/docs-user%20guide-orange.svg" alt="User guide" /></a>
 </p>
 
-A clean, offline-first Pomodoro timer and time tracker for your terminal, with a CLI that scripts and AI agents can use. Written in Rust; your data stays in one SQLite file on your computer.
+**tomatui** is a Pomodoro timer and time tracker for the terminal: a keyboard-and-mouse TUI plus a command-line interface (CLI) that scripts and AI agents can use. Run focus sessions, track projects, see stats and goals, and connect Claude, Codex, Gemini or any other MCP client through the built-in MCP server. It's written in Rust, works offline on macOS, Linux and Windows, and keeps your data in one SQLite file on your computer.
 
 <p align="center">
-  <img src="docs/src/images/time-running.png" alt="A focus session running in tomatui" width="760" />
+  <img src="docs/src/images/time-running.png" alt="tomatui Pomodoro timer counting down a 25-minute focus session in the terminal" width="760" />
 </p>
 
 **New here? Read the [user guide](https://kartiktrivedi.in/tomatui/)**: installing on each OS, a tour of every tab, and automation.
 
-## Features
+## Features of the Pomodoro timer and time tracker
 
 - **Timer and Track modes**: Pomodoro countdowns with breaks, or an open-ended stopwatch for meetings and work you can't timebox. Switch with `m`.
 - **Spaces, projects and activities**: organize work by client, team or course, with time estimates. Assign a session before, during or after it runs.
@@ -26,10 +26,10 @@ A clean, offline-first Pomodoro timer and time tracker for your terminal, with a
 - **Goals**: daily or weekly targets in focus time or pomodoros, with progress on the Time tab.
 - **Keyboard and mouse**, 18 color themes, a big readable clock, chimes and desktop notifications, and a countdown in your terminal's title bar.
 - **Scriptable**: every command has `--json` output, you can control a running timer from another terminal, and hooks run your own commands when a session starts, ends or reaches a goal.
-- **Works with AI**: a built-in MCP server lets Claude and other assistants read your stats, log sessions and control the timer.
+- **Works with AI**: a built-in MCP server lets Claude, Codex, Gemini, Cursor and other assistants read your stats, log sessions and control the timer.
 - **Yours, on your computer**: no account and no telemetry. Daily backups, CSV/JSON export, and an optional local calendar feed.
 
-## Installation
+## Install on macOS, Linux and Windows
 
 ### Download a prebuilt binary
 
@@ -90,7 +90,7 @@ tomatui track backend-api                # count up instead of down
 
 Inside the app, `1`–`5` switch tabs, `,` opens Settings and `?` lists every key. The [quick start](https://kartiktrivedi.in/tomatui/quick-start.html) walks through your first session.
 
-## For scripts and AI agents
+## Use with scripts and AI agents (MCP)
 
 ```bash
 tomatui status --json                    # what's running right now
@@ -101,11 +101,20 @@ tomatui hooks add completed 'notify-send "Break time"'
 tomatui guide --json                     # every command and JSON schema, for agents
 ```
 
-Connect Claude Code (or any MCP client) with:
+`tomatui mcp` is a standard local (stdio) MCP server, so it works with any MCP client:
 
 ```bash
-claude mcp add tomatui -- tomatui mcp
+claude mcp add tomatui -- tomatui mcp                 # Claude Code
 ```
+
+```toml
+# Codex: ~/.codex/config.toml
+[mcp_servers.tomatui]
+command = "tomatui"
+args = ["mcp"]
+```
+
+Gemini CLI, Claude Desktop, Cursor and most other clients take the same JSON: `{ "mcpServers": { "tomatui": { "command": "tomatui", "args": ["mcp"] } } }`. Setup for each is in [Using tomatui with AI](https://kartiktrivedi.in/tomatui/automation/mcp.html).
 
 See the guide for the [command line](https://kartiktrivedi.in/tomatui/automation/cli.html), [hooks](https://kartiktrivedi.in/tomatui/automation/hooks.html) and [using tomatui with AI](https://kartiktrivedi.in/tomatui/automation/mcp.html).
 

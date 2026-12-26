@@ -2,12 +2,14 @@
 
 AI assistants can work with tomatui in two ways:
 
-- **MCP server** (recommended): `tomatui mcp` gives assistants like Claude a set of tools for your timer and data. They call the tools directly, with no shell commands involved.
+- **MCP server** (recommended): `tomatui mcp` gives assistants such as Claude, Codex, Gemini and Cursor a set of tools for your timer and data. They call the tools directly, with no shell commands involved.
 - **The CLI with `--json`**: any agent that can run commands can use tomatui. `tomatui guide --json` describes every command and the data model in one call.
 
 Everything stays on your computer. The MCP server talks to the assistant app over stdio (standard input and output) and reads the same local database as the TUI.
 
 ## Connect the MCP server
+
+`tomatui mcp` is a standard local MCP server: the assistant app starts it as a program and talks to it over stdio. Any app that supports local (stdio) MCP servers can use it. Pick yours:
 
 **Claude Code**
 
@@ -15,7 +17,15 @@ Everything stays on your computer. The MCP server talks to the assistant app ove
 claude mcp add tomatui -- tomatui mcp
 ```
 
-**Claude Desktop, Cursor and other MCP clients**: add this to the client's MCP config file:
+**Codex** (OpenAI's coding agent, CLI and IDE extension): add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tomatui]
+command = "tomatui"
+args = ["mcp"]
+```
+
+**Gemini CLI**: add to `~/.gemini/settings.json`:
 
 ```json
 {
@@ -24,6 +34,20 @@ claude mcp add tomatui -- tomatui mcp
   }
 }
 ```
+
+**Claude Desktop** (`claude_desktop_config.json`), **Cursor** (`~/.cursor/mcp.json`), **Windsurf** and most other clients use the same `mcpServers` JSON as Gemini CLI.
+
+**VS Code** (GitHub Copilot agent mode): add to `.vscode/mcp.json` in your project, or to your user MCP settings:
+
+```json
+{
+  "servers": {
+    "tomatui": { "type": "stdio", "command": "tomatui", "args": ["mcp"] }
+  }
+}
+```
+
+**ChatGPT** (web and desktop app) only connects to remote MCP servers over the internet, so it can't use tomatui's local server. Use Codex instead, or the CLI route below.
 
 If the client can't find `tomatui`, use the full path from `command -v tomatui` (on Windows, `where tomatui`).
 

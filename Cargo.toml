@@ -2,7 +2,12 @@
 name = "tomatui"
 version = "0.5.1"
 edition = "2021"
-description = "A clean, offline-first Pomodoro TUI and agent-friendly CLI backed by SQLite."
+description = "Pomodoro timer and time tracker for the terminal (TUI + CLI), with stats, goals, hooks and an MCP server for AI agents."
+homepage = "https://kartiktrivedi.in/tomatui/"
+documentation = "https://kartiktrivedi.in/tomatui/"
+repository = "https://github.com/kartik0trivedi/tomatui"
+keywords = ["pomodoro", "timer", "time-tracking", "tui", "productivity"]
+categories = ["command-line-utilities"]
 license = "MIT"
 
 [dependencies]

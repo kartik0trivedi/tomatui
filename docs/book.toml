@@ -1,0 +1,20 @@
+[book]
+title = "tomatui"
+description = "A Pomodoro timer for your terminal and your agents"
+authors = ["Kartik Trivedi"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+site-url = "/tomatui/"
+git-repository-url = "https://github.com/kartik0trivedi/tomatui"
+edit-url-template = "https://github.com/kartik0trivedi/tomatui/edit/main/docs/{path}"
+default-theme = "light"
+preferred-dark-theme = "coal"
+no-section-label = true
+
+[output.html.search]
+enable = true

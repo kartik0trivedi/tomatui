@@ -1221,9 +1221,11 @@ impl App {
                 }
                 ActiveTab::Goals => {
                     if hit(self.click_targets.goals_list_area) {
-                        // Each goal card is 3 rows tall.
+                        // Each goal card is CARD_ROWS tall.
                         let idx = self.click_targets.goals_first_visible
-                            + ((row - self.click_targets.goals_list_area.y) / 3) as usize;
+                            + ((row - self.click_targets.goals_list_area.y)
+                                / crate::ui::goals_view::CARD_ROWS)
+                                as usize;
                         if idx < self.goals.len() {
                             self.selected_goal_idx = idx;
                         }

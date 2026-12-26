@@ -444,8 +444,9 @@ mod tests {
         let handle =
             std::thread::spawn(move || send_request_to(&client_sock, &IpcRequest::Status).unwrap());
 
-        // Poll briefly until client connects
-        for _ in 0..50 {
+        // Poll until the client connects (generous deadline: parallel test runs are slow)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             let mut handled = false;
             server.poll(|req| {
                 handled = true;

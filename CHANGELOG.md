@@ -5,6 +5,16 @@ All notable changes to `tomatui` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **User guide**: an mdBook in `docs/` (install per OS, a tour of each tab, automation), published to GitHub Pages by a new Docs workflow.
+- **Reproducible screenshots**: `docs/demo/make-screenshots.sh` seeds a demo database with made-up data and captures every tab with [VHS](https://github.com/charmbracelet/vhs), without touching your real data or a running TUI.
+
+### Fixed
+- Goal cards on the Goals tab no longer run into each other; daily goals note that they reset at midnight.
+- A flaky IPC round-trip test that could time out when the whole suite ran in parallel.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

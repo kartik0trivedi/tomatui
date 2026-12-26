@@ -50,6 +50,11 @@ Screenshot docs/src/images/history.png
 Type "4"
 Sleep 800ms
 Screenshot docs/src/images/stats.png
+Type "r"
+Sleep 800ms
+Screenshot docs/src/images/stats-month.png
+Type "R"
+Sleep 500ms
 Type "i"
 Sleep 800ms
 Screenshot docs/src/images/insights.png

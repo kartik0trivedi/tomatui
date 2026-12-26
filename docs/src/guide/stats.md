@@ -4,10 +4,10 @@
 
 ![The Stats overview](../images/stats.png)
 
-Press `4` (or `S`) for Stats. Everything on this tab follows two filters:
+Press `4` (or `S`) for Stats. Everything on this tab follows the two filter bars at the top:
 
-- **Range**: press `r` to cycle through Today, 7 Days, 30 Days, Year and All Time.
-- **Space**: press `←` `→` to show all work or one Space.
+- **Space**: show all work or one Space. Press `←` `→`, or click a Space.
+- **Range**: Today, 7 Days, 30 Days, Year or All Time. Press `r` for the next range and `R` for the previous one, or click a range.
 
 | Section | What it shows |
 | :--- | :--- |
@@ -16,8 +16,12 @@ Press `4` (or `S`) for Stats. Everything on this tab follows two filters:
 | **Best Streak** | Your longest run of days ever |
 | **Range** | Total focus time and sessions in the chosen range |
 | **Goals** | Every active goal with its progress bar. See [Goals](goals.md). |
-| **Last 7 Days** | Focus minutes for each of the last 7 days (always the last week, whatever the range) |
+| **Chart** | Focus time across the range: by hour for Today, by day for 7 Days, by week for 30 Days, and by month for Year and All Time |
 | **By Project** | Where the time went in this range |
+
+![The same overview with the 30 Days range: one bar per week](../images/stats-month.png)
+
+Weekly bars start on the day set in **Settings → Week Starts On**, so the first bar may cover only part of a week. On a narrow window, the chart keeps the most recent bars and its title says how many it shows.
 
 Focus time includes completed sessions and sessions you stopped early. Breaks and skipped sessions never count.
 

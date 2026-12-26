@@ -34,7 +34,9 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Build
-        run: mdbook build docs
+        run: |
+          mdbook build docs
+          docs/sitemap.sh
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'

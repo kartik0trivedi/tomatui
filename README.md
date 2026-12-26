@@ -7,9 +7,16 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/unsafe%20code-0%25%20(forbid)-brightgreen.svg" alt="Zero unsafe code" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/telemetry-0%25%20(100%25%20offline)-blueviolet.svg" alt="100% Offline" /></a>
+  <a href="https://kartiktrivedi.in/tomatui/"><img src="https://img.shields.io/badge/docs-user%20guide-orange.svg" alt="User guide" /></a>
 </p>
 
-A clean, offline-first Pomodoro TUI & agent-friendly CLI written in Rust, backed by SQLite (WAL mode).
+A clean, offline-first Pomodoro timer and time tracker for your terminal, with a CLI that scripts and AI agents can use. Written in Rust; your data stays in one SQLite file on your computer.
+
+<p align="center">
+  <img src="docs/src/images/time-running.png" alt="A focus session running in tomatui" width="760" />
+</p>
+
+**New here? Read the [user guide](https://kartiktrivedi.in/tomatui/)**: installing on each OS, a tour of every tab, and automation.
 
 ## Features
 
@@ -79,11 +86,22 @@ cargo install --path .
 cargo clean # optional: reclaims temporary build cache (~500 MB) without affecting the installed binary
 ```
 
-To update an existing installation after pulling changes:
+### Updating
 
-```bash
-cargo install --path . --force
-```
+Quit tomatui first. Your data is kept; a new version upgrades the database in place.
+
+- **Prebuilt binary**: download the new release and replace the old `tomatui` file.
+- **Cargo from GitHub**: `cargo install --git https://github.com/kartik0trivedi/tomatui --locked --force`
+- **Local clone**: `git pull && cargo install --path . --locked --force`
+
+### Hearing about new versions
+
+tomatui never checks for updates itself (it makes no network requests), so pick one:
+
+- **Watch the repository**: on [GitHub](https://github.com/kartik0trivedi/tomatui), click **Watch → Custom → Releases → Apply**. You'll get a GitHub notification (and an email, if you have those on) for each release, and nothing else.
+- **Subscribe to the feed** in any feed reader, no GitHub account needed: `https://github.com/kartik0trivedi/tomatui/releases.atom`
+
+Each release's notes say what changed; the full history is in [CHANGELOG.md](CHANGELOG.md).
 
 ### Ensure `~/.cargo/bin` is on your `PATH`
 

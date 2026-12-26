@@ -320,11 +320,24 @@ impl StatsRange {
         match self {
             Self::Today => Self::Week,
             Self::Week => Self::Month,
-            Self::Month => Self::All,
+            Self::Month => Self::Year,
             Self::Year => Self::All,
             Self::All => Self::Today,
         }
     }
+
+    pub fn prev(&self) -> Self {
+        match self {
+            Self::Today => Self::All,
+            Self::Week => Self::Today,
+            Self::Month => Self::Week,
+            Self::Year => Self::Month,
+            Self::All => Self::Year,
+        }
+    }
+
+    /// Every range, in the order `next` cycles through them.
+    pub const ALL: [StatsRange; 5] = [Self::Today, Self::Week, Self::Month, Self::Year, Self::All];
 
     /// First local day included in the range (`None` = all time).
     pub fn start_date(&self, today: NaiveDate) -> Option<NaiveDate> {
@@ -373,6 +386,17 @@ pub struct DayBucket {
     pub focus_mins: u32,
 }
 
+/// How the range chart groups time: one bar per hour, day, week or month.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartBucket {
+    Hour,
+    #[default]
+    Day,
+    Week,
+    Month,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatsReport {
     pub range: StatsRange,
@@ -385,6 +409,11 @@ pub struct StatsReport {
     pub best_streak_days: u32,
     pub unassigned_sessions: u32,
     pub last_7_days: Vec<DayBucket>,
+    /// Focus time across the selected range, bucketed by `chart_bucket`.
+    #[serde(default)]
+    pub chart: Vec<DayBucket>,
+    #[serde(default)]
+    pub chart_bucket: ChartBucket,
     pub by_project: Vec<ProjectBreakdown>,
     pub by_activity: Vec<ActivityBreakdown>,
 }
@@ -1926,6 +1955,18 @@ impl Database {
         project_filter: Option<&str>,
         space_filter: Option<&str>,
     ) -> rusqlite::Result<StatsReport> {
+        self.get_stats_with_week(range, project_filter, space_filter, 0)
+    }
+
+    /// Like [`get_stats`](Self::get_stats), with weekly chart bars starting on
+    /// `week_start` (0 = Monday … 6 = Sunday).
+    pub fn get_stats_with_week(
+        &self,
+        range: StatsRange,
+        project_filter: Option<&str>,
+        space_filter: Option<&str>,
+        week_start: u8,
+    ) -> rusqlite::Result<StatsReport> {
         let all_work = self.list_sessions(&SessionFilter {
             space: space_filter.map(ToString::to_string),
             project: project_filter.map(ToString::to_string),
@@ -1949,6 +1990,7 @@ impl Database {
         }
         let mut proj_map: BTreeMap<String, (Option<String>, u32, u32)> = BTreeMap::new();
         let mut act_map: BTreeMap<(String, String), (u32, u32)> = BTreeMap::new();
+        let mut timed: Vec<(chrono::NaiveDateTime, u32)> = Vec::new();
 
         for s in &all_work {
             if !matches!(s.status, SessionStatus::Completed | SessionStatus::Partial) {
@@ -1960,8 +2002,10 @@ impl Database {
             let Ok(dt) = DateTime::parse_from_rfc3339(&s.started_at) else {
                 continue;
             };
-            let d = dt.with_timezone(&Local).date_naive();
+            let local = dt.with_timezone(&Local).naive_local();
+            let d = local.date();
             distinct_dates.push(d);
+            timed.push((local, s.actual_secs));
 
             if d == today {
                 today_sessions += 1;
@@ -2001,24 +2045,15 @@ impl Database {
 
         let last_7_days: Vec<DayBucket> = day_map
             .into_iter()
-            .map(|(d, (cnt, secs))| {
-                let wd = match d.weekday() {
-                    chrono::Weekday::Mon => "Mon",
-                    chrono::Weekday::Tue => "Tue",
-                    chrono::Weekday::Wed => "Wed",
-                    chrono::Weekday::Thu => "Thu",
-                    chrono::Weekday::Fri => "Fri",
-                    chrono::Weekday::Sat => "Sat",
-                    chrono::Weekday::Sun => "Sun",
-                };
-                DayBucket {
-                    date: d.format("%Y-%m-%d").to_string(),
-                    label: format!("{} {:02}", wd, d.day()),
-                    sessions: cnt,
-                    focus_mins: (secs + 30) / 60,
-                }
+            .map(|(d, (cnt, secs))| DayBucket {
+                date: d.format("%Y-%m-%d").to_string(),
+                label: d.format("%a %d").to_string(),
+                sessions: cnt,
+                focus_mins: (secs + 30) / 60,
             })
             .collect();
+        let (chart_bucket, chart) =
+            build_chart(&timed, range, Local::now().naive_local(), week_start);
 
         let mut by_project: Vec<ProjectBreakdown> = proj_map
             .into_iter()
@@ -2055,6 +2090,8 @@ impl Database {
             best_streak_days,
             unassigned_sessions,
             last_7_days,
+            chart,
+            chart_bucket,
             by_project,
             by_activity,
         })
@@ -2272,9 +2309,198 @@ fn compute_streaks(dates: &[NaiveDate], today: NaiveDate) -> (u32, u32) {
     (current, best)
 }
 
+/// Buckets focus time for the Stats chart so it covers the selected range:
+/// hours for Today, days for 7 Days, weeks for 30 Days, months beyond that.
+/// `sessions` are (local start time, seconds) for completed/partial work.
+pub fn build_chart(
+    sessions: &[(chrono::NaiveDateTime, u32)],
+    range: StatsRange,
+    now: chrono::NaiveDateTime,
+    week_start: u8,
+) -> (ChartBucket, Vec<DayBucket>) {
+    use chrono::{NaiveTime, Timelike};
+    let today = now.date();
+    // (bucket start, label) pairs, oldest first.
+    let (bucket, starts): (ChartBucket, Vec<(chrono::NaiveDateTime, String)>) = match range {
+        StatsRange::Today => {
+            let cur = now.hour();
+            let first_active = sessions
+                .iter()
+                .filter(|(t, _)| t.date() == today)
+                .map(|(t, _)| t.hour())
+                .min()
+                .unwrap_or(cur);
+            let from = first_active.min(cur.saturating_sub(7));
+            let v = (from..=cur)
+                .map(|h| {
+                    let t = today.and_time(NaiveTime::from_hms_opt(h, 0, 0).unwrap());
+                    (t, format!("{:02}:00", h))
+                })
+                .collect();
+            (ChartBucket::Hour, v)
+        }
+        StatsRange::Week => {
+            let v = (0..7)
+                .rev()
+                .map(|i| {
+                    let d = today - Duration::days(i);
+                    (d.and_time(NaiveTime::MIN), d.format("%a %d").to_string())
+                })
+                .collect();
+            (ChartBucket::Day, v)
+        }
+        StatsRange::Month => {
+            let range_start = today - Duration::days(29);
+            let mut w =
+                crate::goals::period_start(crate::goals::Period::Weekly, range_start, week_start);
+            let mut v = Vec::new();
+            while w <= today {
+                // The first week is clipped to the range, so label it by the
+                // first day it actually counts.
+                let shown = w.max(range_start);
+                v.push((
+                    shown.and_time(NaiveTime::MIN),
+                    shown.format("%b %d").to_string(),
+                ));
+                w += Duration::days(7);
+            }
+            (ChartBucket::Week, v)
+        }
+        StatsRange::Year | StatsRange::All => {
+            let this_month = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap();
+            let first = if range == StatsRange::Year {
+                shift_month(this_month, -11)
+            } else {
+                sessions
+                    .iter()
+                    .map(|(t, _)| t.date())
+                    .min()
+                    .map(|d| NaiveDate::from_ymd_opt(d.year(), d.month(), 1).unwrap())
+                    .unwrap_or(this_month)
+                    .min(this_month)
+            };
+            let mut v = Vec::new();
+            let mut m = first;
+            while m <= this_month {
+                // January carries the year so a long chart stays readable.
+                let label = if m.month() == 1 {
+                    m.format("%Y").to_string()
+                } else {
+                    m.format("%b").to_string()
+                };
+                v.push((m.and_time(NaiveTime::MIN), label));
+                m = shift_month(m, 1);
+            }
+            (ChartBucket::Month, v)
+        }
+    };
+
+    let mut totals = vec![(0u32, 0u32); starts.len()];
+    for (t, secs) in sessions {
+        if *t > now {
+            continue;
+        }
+        // The bucket is the last one starting at or before the session.
+        let idx = starts.partition_point(|(s, _)| s <= t);
+        if idx == 0 {
+            continue;
+        }
+        let e = &mut totals[idx - 1];
+        e.0 += 1;
+        e.1 = e.1.saturating_add(*secs);
+    }
+    let buckets = starts
+        .into_iter()
+        .zip(totals)
+        .map(|((start, label), (cnt, secs))| DayBucket {
+            date: start.date().format("%Y-%m-%d").to_string(),
+            label,
+            sessions: cnt,
+            focus_mins: (secs + 30) / 60,
+        })
+        .collect();
+    (bucket, buckets)
+}
+
+fn shift_month(d: NaiveDate, months: i32) -> NaiveDate {
+    let idx = d.year() * 12 + d.month0() as i32 + months;
+    NaiveDate::from_ymd_opt(idx.div_euclid(12), idx.rem_euclid(12) as u32 + 1, 1).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(s: &str) -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn chart_follows_range() {
+        // Saturday 2026-12-26, 15:30.
+        let now = at("2026-12-26 15:30");
+        let sessions = vec![
+            (at("2026-12-26 09:10"), 25 * 60),
+            (at("2026-12-26 09:40"), 25 * 60),
+            (at("2026-12-26 14:00"), 50 * 60),
+            (at("2026-12-21 10:00"), 30 * 60), // Monday
+            (at("2026-12-01 10:00"), 60 * 60),
+            (at("2026-02-10 10:00"), 90 * 60),
+            (at("2025-11-03 10:00"), 45 * 60),
+        ];
+
+        let (b, today) = build_chart(&sessions, StatsRange::Today, now, 0);
+        assert_eq!(b, ChartBucket::Hour);
+        assert_eq!(today.first().unwrap().label, "08:00");
+        assert_eq!(today.last().unwrap().label, "15:00");
+        let nine = today.iter().find(|x| x.label == "09:00").unwrap();
+        assert_eq!((nine.sessions, nine.focus_mins), (2, 50));
+
+        let (b, week) = build_chart(&sessions, StatsRange::Week, now, 0);
+        assert_eq!(b, ChartBucket::Day);
+        assert_eq!(week.len(), 7);
+        assert_eq!(week.iter().map(|x| x.focus_mins).sum::<u32>(), 130);
+
+        // 30 days back from Dec 26 is Nov 27 (a Friday); weeks start Monday.
+        let (b, month) = build_chart(&sessions, StatsRange::Month, now, 0);
+        assert_eq!(b, ChartBucket::Week);
+        let labels: Vec<_> = month.iter().map(|x| x.label.as_str()).collect();
+        assert_eq!(labels, ["Nov 27", "Nov 30", "Dec 07", "Dec 14", "Dec 21"]);
+        assert_eq!(month[1].focus_mins, 60);
+        assert_eq!(month[4].focus_mins, 130);
+        // Sunday weeks shift every boundary.
+        let (_, sun) = build_chart(&sessions, StatsRange::Month, now, 6);
+        assert_eq!(sun[1].label, "Nov 29");
+
+        let (b, year) = build_chart(&sessions, StatsRange::Year, now, 0);
+        assert_eq!(b, ChartBucket::Month);
+        assert_eq!(year.len(), 12);
+        assert_eq!(year[0].label, "2026");
+        assert_eq!(year[1].focus_mins, 90);
+        assert_eq!(year[11].label, "Dec");
+        assert_eq!(year.iter().map(|x| x.focus_mins).sum::<u32>(), 280);
+
+        let (_, all) = build_chart(&sessions, StatsRange::All, now, 0);
+        assert_eq!(all.len(), 14);
+        assert_eq!(all[0].label, "Nov");
+        assert_eq!(all[0].focus_mins, 45);
+        assert_eq!(all[2].label, "2026");
+    }
+
+    #[test]
+    fn range_cycle_includes_year() {
+        let mut r = StatsRange::Today;
+        let mut seen = vec![r];
+        for _ in 0..4 {
+            r = r.next();
+            seen.push(r);
+        }
+        assert_eq!(seen, StatsRange::ALL);
+        assert_eq!(StatsRange::Today.prev(), StatsRange::All);
+        for r in StatsRange::ALL {
+            assert_eq!(r.next().prev(), r);
+        }
+    }
 
     #[test]
     fn test_project_activity_session_lifecycle_and_edit() {
@@ -2495,7 +2721,17 @@ mod tests {
         let proj = db
             .get_or_create_project_in_space("backend-api", Some("Work"), None)
             .unwrap();
-        let start = parse_manual_start_time("now", 40).unwrap();
+        assert!(parse_manual_start_time("now", 40).is_ok());
+        // Start early today rather than "now - 40m", which is yesterday just
+        // after midnight and would miss the Today stats below.
+        let start = Local::now()
+            .date_naive()
+            .and_hms_opt(0, 1, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap()
+            .with_timezone(&Utc);
         let rec = db
             .log_manual_session(
                 40,

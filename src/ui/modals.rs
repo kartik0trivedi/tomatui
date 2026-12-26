@@ -811,7 +811,7 @@ fn render_help(f: &mut Frame, theme: &Theme, area: Rect) {
         Line::raw(""),
         Line::from(" Projects: ←→ panes · a Add · e Edit · Space Done · d×2 Del"),
         Line::from(" History : ←→ Space · a Log · e/Enter Edit · u Unassigned · d×2 Del"),
-        Line::from(" Stats   : ←→ Space [All, spaces] · r Cycle Range · i Insights"),
+        Line::from(" Stats   : ←→ Space [All, spaces] · r/R Range · i Insights"),
         Line::from(" Goals   : a Add · e/Enter Edit · Space Pause · d×2 Del"),
         Line::from(" CLI     : tomatui guide --json  |  tomatui import --json"),
         Line::raw(""),

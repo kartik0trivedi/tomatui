@@ -125,6 +125,7 @@ pub struct ClickTargets {
     pub active_pause_btn: Rect,
     pub active_stop_btn: Rect,
     pub stats_space_pills: Vec<(Rect, usize)>,
+    pub stats_range_pills: Vec<(Rect, StatsRange)>,
     pub history_space_pills: Vec<(Rect, usize)>,
     pub history_unassigned_btn: Rect,
     pub history_list_area: Rect,
@@ -414,10 +415,12 @@ impl App {
             self.stats_report = report;
         }
         let space_filter = self.active_stats_space().map(ToString::to_string);
-        if let Ok(filtered) = self
-            .db
-            .get_stats(self.stats_range, None, space_filter.as_deref())
-        {
+        if let Ok(filtered) = self.db.get_stats_with_week(
+            self.stats_range,
+            None,
+            space_filter.as_deref(),
+            self.config.week_start,
+        ) {
             self.stats_view_report = filtered;
         }
         self.refresh_insights();
@@ -1240,6 +1243,14 @@ impl App {
                     {
                         self.stats_space_idx = idx;
                         self.refresh_data();
+                    } else if let Some(&(_, range)) = self
+                        .click_targets
+                        .stats_range_pills
+                        .iter()
+                        .find(|(r, _)| hit(*r))
+                    {
+                        self.stats_range = range;
+                        self.refresh_data();
                     }
                 }
                 ActiveTab::Settings => {
@@ -1796,6 +1807,10 @@ impl App {
             }
             KeyCode::Char('r') => {
                 self.stats_range = self.stats_range.next();
+                self.refresh_data();
+            }
+            KeyCode::Char('R') => {
+                self.stats_range = self.stats_range.prev();
                 self.refresh_data();
             }
             KeyCode::Char('i') => self.toggle_stats_view(),
@@ -3213,6 +3228,8 @@ fn empty_stats(range: StatsRange) -> StatsReport {
         best_streak_days: 0,
         unassigned_sessions: 0,
         last_7_days: Vec::new(),
+        chart: Vec::new(),
+        chart_bucket: Default::default(),
         by_project: Vec::new(),
         by_activity: Vec::new(),
     }

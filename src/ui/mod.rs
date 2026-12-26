@@ -181,9 +181,9 @@ fn render_footer(f: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         }
         ActiveTab::History => "←→ Space   a Log   e/Enter Edit   u Unassigned   d Del   q Quit  ",
         ActiveTab::Stats if app.stats_view == crate::app::StatsView::Insights => {
-            "←→ Space   r Range   i Overview   ↑↓ Scroll   q Quit  "
+            "←→ Space   r/R Range   i Overview   ↑↓ Scroll   q Quit  "
         }
-        ActiveTab::Stats => "←→ Space   r Cycle Range   i Insights   ? Help   q Quit  ",
+        ActiveTab::Stats => "←→ Space   r/R Range   i Insights   ? Help   q Quit  ",
         ActiveTab::Goals => "↑↓ Select   a Add   e/Enter Edit   Space Pause   d Del   q Quit  ",
         ActiveTab::Settings => "1-5 Tabs   Esc Back   ↑↓ Select   ←→/Enter/e Edit   q Quit  ",
     };

@@ -134,7 +134,7 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
         for (tab_key, expected_tab, expected_text) in [
             ('2', ActiveTab::Projects, "Spaces (2)"),
             ('3', ActiveTab::History, "Space"),
-            ('4', ActiveTab::Stats, "Days (minutes)"),
+            ('4', ActiveTab::Stats, "Days"),
             (',', ActiveTab::Settings, "Data Location (SQLite)"),
         ] {
             app.on_key(key(KeyCode::Char(tab_key)));
@@ -143,10 +143,14 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
             let view = buffer_to_lines(&terminal).join("\n");
             assert!(
                 view.contains(expected_text),
-                "Expected '{expected_text}' on {expected_tab:?} at {width}x{height}"
+                "Expected '{expected_text}' on {expected_tab:?} at {width}x{height}:\n{view}"
             );
             if expected_tab == ActiveTab::Stats {
-                if let Some(today_bucket) = app.stats_view_report.last_7_days.last() {
+                assert!(
+                    view.contains("30 Days") && view.contains("All Time"),
+                    "Range bar clipped on Stats at {width}x{height}:\n{view}"
+                );
+                if let Some(today_bucket) = app.stats_view_report.chart.last() {
                     assert!(
                         view.contains(&today_bucket.label),
                         "Expected latest day '{}' to remain visible on Stats at {width}x{height}:\n{view}",

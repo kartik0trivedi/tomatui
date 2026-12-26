@@ -10,8 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **User guide**: an mdBook in `docs/` (install per OS, a tour of each tab, automation), published to GitHub Pages by a new Docs workflow.
 - **Reproducible screenshots**: `docs/demo/make-screenshots.sh` seeds a demo database with made-up data and captures every tab with [VHS](https://github.com/charmbracelet/vhs), without touching your real data or a running TUI.
+- **Stats Range bar**: the range now has its own clickable bar under the Space filter, and `R` steps back through ranges.
+- `tomatui stats --json` includes `chart` and `chart_bucket` (`hour`, `day`, `week` or `month`) alongside `last_7_days`.
+
+### Changed
+- **The Stats chart follows the range**: by hour for Today, by day for 7 Days, by week for 30 Days (starting on your week-start day), and by month for Year and All Time. It used to always show the last 7 days. Bars are labelled `45m` / `3h05` instead of raw minutes.
+
+### Security
+- The live-control socket on macOS and Linux is now owner-only (`0600`), so other users on the same machine can't pause, stop or relabel your sessions.
 
 ### Fixed
+- Pressing `r` on Stats skipped the **Year** range; it now cycles Today → 7 Days → 30 Days → Year → All Time.
+- Tests that logged a session "40 minutes ago" failed when run just after midnight.
 - Goal cards on the Goals tab no longer run into each other; daily goals note that they reset at midnight.
 - **macOS live control could fail intermittently** (`tomatui status`, `live pause`, MCP live tools): accepted IPC connections inherited the listener's non-blocking mode, so a request that hadn't arrived yet was dropped with a broken pipe. Connections are now read in blocking mode with a timeout.
 

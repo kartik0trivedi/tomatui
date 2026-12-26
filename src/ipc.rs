@@ -168,6 +168,12 @@ mod unix_impl {
                 }
             }
             let listener = UnixListener::bind(path)?;
+            // Only this user may connect: the socket can pause, stop and
+            // relabel sessions.
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            }
             listener.set_nonblocking(true)?;
             Ok(Self {
                 listener,
@@ -437,6 +443,11 @@ mod tests {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return,
             Err(e) => panic!("bind failed: {}", e),
         };
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "socket must be owner-only");
+        }
         // Restricted sandboxes (e.g. macOS Seatbelt) may forbid UnixStream::connect
         if let Err(e) = std::os::unix::net::UnixStream::connect(&sock) {
             if e.kind() == std::io::ErrorKind::PermissionDenied {

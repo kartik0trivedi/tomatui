@@ -1,10 +1,11 @@
 use crate::app::{App, StatsView};
+use crate::db::{ChartBucket, StatsRange};
 use crate::theme::Theme;
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{BarChart, Paragraph},
+    widgets::{Bar, BarChart, BarGroup, Paragraph},
     Frame,
 };
 
@@ -14,7 +15,7 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         .margin(2)
         .constraints([
             Constraint::Length(2), // [ Overview │ Insights ] pill
-            Constraint::Length(2), // Space filter bar [All, spaces...]
+            Constraint::Length(3), // Space filter bar, then Range bar
             Constraint::Min(6),    // View body
         ])
         .split(area);
@@ -33,7 +34,7 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             Constraint::Length(3),       // Summary metrics row
             Constraint::Length(1),       // Gap
             Constraint::Length(goals_h), // Goals strip (0 when no goals)
-            Constraint::Min(8),          // 7-day chart + project breakdown
+            Constraint::Min(8),          // Range chart + project breakdown
         ])
         .split(outer[2]);
     // Keep the original row indices below: [filter, cards, gap, body].
@@ -44,7 +45,19 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 }
 
 fn render_space_filter(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    let rows = [area];
+    let rows = [Rect { height: 1, ..area }];
+    if area.height >= 2 {
+        render_range_bar(
+            f,
+            app,
+            theme,
+            Rect {
+                y: area.y + 1,
+                height: 1,
+                ..area
+            },
+        );
+    }
 
     // Space filter bar: [All]  Client  Personal  School  Work   (◀ ▶)
     app.click_targets.stats_space_pills.clear();
@@ -77,6 +90,44 @@ fn render_space_filter(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) 
         filter_spans.push(Span::styled("  ←→", Style::default().fg(theme.muted)));
     }
     f.render_widget(Paragraph::new(Line::from(filter_spans)), rows[0]);
+}
+
+/// `Range:  Today  [7 Days]  30 Days  Year  All Time   r/R` — clickable.
+fn render_range_bar(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    app.click_targets.stats_range_pills.clear();
+    let label = "Range: ";
+    let mut spans = vec![Span::styled(label, Style::default().fg(theme.muted))];
+    let mut x = area.x + label.len() as u16;
+    for range in crate::db::StatsRange::ALL {
+        let text = format!(" {} ", range.label());
+        let w = text.chars().count() as u16;
+        app.click_targets
+            .stats_range_pills
+            .push((Rect::new(x, area.y, w, 1), range));
+        x = x.saturating_add(w + 1);
+        let style = if range == app.stats_range {
+            Style::default()
+                .fg(theme.button_fg())
+                .bg(theme.primary)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        spans.push(Span::styled(text, style));
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled("  r/R", Style::default().fg(theme.muted)));
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// Short duration for a bar label: `45m`, `3h05`, `142h`.
+fn short_mins(m: u32) -> String {
+    match m {
+        0 => String::new(),
+        1..=59 => format!("{}m", m),
+        60..=599 => format!("{}h{:02}", m / 60, m % 60),
+        _ => format!("{}h", (m + 30) / 60),
+    }
 }
 
 fn render_overview(f: &mut Frame, app: &mut App, theme: &Theme, rows: &[Rect; 4]) {
@@ -131,7 +182,7 @@ fn render_overview(f: &mut Frame, app: &mut App, theme: &Theme, rows: &[Rect; 4]
     );
     f.render_widget(
         metric(
-            &format!("Range: {} [r]", r.range.label()),
+            r.range.label(),
             format!("{}m ({} sessions)", r.range_focus_mins, r.range_sessions),
             theme.primary,
         ),
@@ -147,7 +198,7 @@ fn render_overview(f: &mut Frame, app: &mut App, theme: &Theme, rows: &[Rect; 4]
         ])
         .split(rows[3]);
 
-    // Left: Recent daily BarChart — always keep the latest days visible on narrower terminals
+    // Left: focus over the selected range; keep the latest bars on narrow terminals.
     let left_v = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(2), Constraint::Min(5)])
@@ -157,22 +208,38 @@ fn render_overview(f: &mut Frame, app: &mut App, theme: &Theme, rows: &[Rect; 4]
     let max_bars =
         ((left_v[1].width as usize) + (BAR_GAP as usize)) / ((BAR_WIDTH + BAR_GAP) as usize);
     let max_bars = max_bars.max(1);
-    let visible_start = r.last_7_days.len().saturating_sub(max_bars);
-    let visible_days = &r.last_7_days[visible_start..];
-    let chart_data: Vec<(&str, u64)> = visible_days
+    let visible_start = r.chart.len().saturating_sub(max_bars);
+    let visible = &r.chart[visible_start..];
+    let bars: Vec<Bar> = visible
         .iter()
-        .map(|b| (b.label.as_str(), b.focus_mins as u64))
+        .map(|b| {
+            Bar::default()
+                .value(b.focus_mins as u64)
+                .text_value(short_mins(b.focus_mins))
+                .label(Line::from(b.label.clone()))
+        })
         .collect();
     let chart = BarChart::default()
-        .data(&chart_data)
+        .data(BarGroup::default().bars(&bars))
         .bar_width(BAR_WIDTH)
         .bar_gap(BAR_GAP)
         .bar_style(Style::default().fg(theme.primary))
-        .value_style(Style::default().fg(theme.fg))
+        .value_style(Style::default().fg(theme.button_fg()).bg(theme.primary))
         .label_style(Style::default().fg(theme.muted));
+    let clipped = visible.len() < r.chart.len();
+    let n = visible.len();
+    let title = match (r.chart_bucket, r.range) {
+        (ChartBucket::Hour, _) => "Today by Hour".to_string(),
+        (ChartBucket::Day, _) => format!("Last {} Days", n),
+        (ChartBucket::Week, _) if clipped => format!("Last {} Weeks", n),
+        (ChartBucket::Week, _) => "Last 30 Days by Week".to_string(),
+        (ChartBucket::Month, StatsRange::Year) if !clipped => "Last 12 Months".to_string(),
+        (ChartBucket::Month, StatsRange::All) if !clipped => "All Time by Month".to_string(),
+        (ChartBucket::Month, _) => format!("Last {} Months", n),
+    };
     f.render_widget(
         Paragraph::new(Span::styled(
-            format!("Last {} Days (minutes)", visible_days.len()),
+            title,
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         )),
         left_v[0],
@@ -569,12 +636,6 @@ fn render_insights(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     if app.insights.is_none() {
         app.refresh_insights();
     }
-    let range = app.stats_range.label();
-    let caption = Line::from(Span::styled(
-        format!("Range: {} [r]", range),
-        Style::default().fg(theme.muted),
-    ));
-
     if area.width >= 100 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
@@ -584,17 +645,14 @@ fn render_insights(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 Constraint::Percentage(50),
             ])
             .split(area);
-        let mut left = vec![caption, Line::raw("")];
-        left.extend(quality_card(app, theme, cols[0].width as usize));
+        let mut left = quality_card(app, theme, cols[0].width as usize);
         left.push(Line::raw(""));
         left.extend(estimates_card(app, theme, cols[0].width as usize));
-        let mut right = vec![Line::raw(""), Line::raw("")];
-        right.extend(peak_card(app, theme));
+        let right = peak_card(app, theme);
         f.render_widget(Paragraph::new(left), cols[0]);
         f.render_widget(Paragraph::new(right), cols[2]);
     } else {
-        let mut lines = vec![caption, Line::raw("")];
-        lines.extend(quality_card(app, theme, area.width as usize));
+        let mut lines = quality_card(app, theme, area.width as usize);
         lines.push(Line::raw(""));
         lines.extend(peak_card(app, theme));
         lines.push(Line::raw(""));

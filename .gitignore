@@ -3,3 +3,6 @@
 *.db-wal
 *.db-shm
 .DS_Store
+
+# Local design drafts (not published)
+/docs/design/

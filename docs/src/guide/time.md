@@ -93,9 +93,15 @@ If tomatui quits unexpectedly, for example because the terminal closed, it tidie
 
 ## Track mode
 
+Press `m` on the start screen to switch to Track mode. The **Plan** row becomes **Note**, since there's nothing to plan.
+
+![Track mode, ready to start](../images/track-idle.png)
+
+Track mode has no plan and no breaks. Press `Space` and it counts up until you press `Esc`, which saves the session.
+
 ![Track mode, counting up](../images/track-running.png)
 
-Track mode has no plan and no breaks. It counts up until you press `Esc`, which saves the session. You can still pause, switch project and add a note. From the command line:
+You can still pause, switch project and add a note. From the command line:
 
 ```bash
 tomatui track                      # start tracking now

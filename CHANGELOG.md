@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
 ### Added
 - **User guide**: an mdBook in `docs/` (install per OS, a tour of each tab, automation), published to GitHub Pages by a new Docs workflow.
 - **Reproducible screenshots**: `docs/demo/make-screenshots.sh` seeds a demo database with made-up data and captures every tab with [VHS](https://github.com/charmbracelet/vhs), without touching your real data or a running TUI.

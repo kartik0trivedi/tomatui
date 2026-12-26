@@ -7,6 +7,9 @@
 # Needs: python3, vhs (which needs ttyd + ffmpeg). Never touches your real
 # database or a TUI you have running: the demo uses its own database and
 # its own IPC socket.
+#
+# "Today" in the shots is whatever today is where you run it, so run it in
+# the daytime, or borrow one: TZ=Asia/Tokyo docs/demo/make-screenshots.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

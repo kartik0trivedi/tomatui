@@ -4,10 +4,10 @@
 
 ```bash
 # x86_64. On ARM64, use aarch64-unknown-linux-gnu.
-curl -LO https://github.com/kartik0trivedi/tomatui/releases/download/v0.5.0/tomatui-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
-tar -xzf tomatui-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
+curl -LO https://github.com/kartik0trivedi/tomatui/releases/download/v0.5.1/tomatui-v0.5.1-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf tomatui-v0.5.1-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p ~/.local/bin
-mv tomatui-v0.5.0-x86_64-unknown-linux-gnu/tomatui ~/.local/bin/
+mv tomatui-v0.5.1-x86_64-unknown-linux-gnu/tomatui ~/.local/bin/
 tomatui --version
 ```
 

@@ -16,7 +16,8 @@ Set TypingSpeed 0
 Hide
 Type "clear && tomatui --db $DEMO_DB start backend-api -a 'Auth endpoints' --no-autostart"
 Enter
-Sleep 1.5s
+# Status messages (e.g. "Goal reached") stay up ~8s; let them clear.
+Sleep 9s
 Show
 
 # Time tab, ready to start
@@ -91,8 +92,8 @@ Space
 Sleep 3s
 Screenshot docs/src/images/time-running.png
 Escape
-# Let the "Stopped" status message clear before the Track shots
-Sleep 6s
+# Let the "Stopped" status message (~8s) clear before the Track shots
+Sleep 9s
 
 # Track mode, idle then running
 Type "m"

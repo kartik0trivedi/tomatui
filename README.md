@@ -38,8 +38,8 @@ Starting with v0.5.0, every [GitHub release](https://github.com/kartik0trivedi/t
 
 ```bash
 # Example: Linux x86_64
-tar -xzf tomatui-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
-mkdir -p ~/.local/bin && mv tomatui-v0.5.0-x86_64-unknown-linux-gnu/tomatui ~/.local/bin/
+tar -xzf tomatui-v0.5.1-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p ~/.local/bin && mv tomatui-v0.5.1-x86_64-unknown-linux-gnu/tomatui ~/.local/bin/
 tomatui --version
 ```
 

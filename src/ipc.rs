@@ -191,6 +191,10 @@ mod unix_impl {
             loop {
                 match self.listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On macOS/BSD an accepted socket inherits the listener's
+                        // O_NONBLOCK, so a client that hasn't written yet would read
+                        // as WouldBlock and get hung up on. Block (with a timeout).
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
                         let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
                         let mut line = String::new();

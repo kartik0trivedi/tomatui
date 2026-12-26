@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Goal cards on the Goals tab no longer run into each other; daily goals note that they reset at midnight.
-- A flaky IPC round-trip test that could time out when the whole suite ran in parallel.
+- **macOS live control could fail intermittently** (`tomatui status`, `live pause`, MCP live tools): accepted IPC connections inherited the listener's non-blocking mode, so a request that hadn't arrived yet was dropped with a broken pipe. Connections are now read in blocking mode with a timeout.
 
 ## [0.5.0] - 2026-12-25
 

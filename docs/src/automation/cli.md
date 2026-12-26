@@ -32,7 +32,7 @@ tomatui live pause | resume | toggle | skip | stop
 tomatui live switch --project thesis --activity "Chapter 3"
 ```
 
-They work through a local socket in your user folders (a named pipe on Windows), never a network port. `tomatui status --json` works well in a status bar such as tmux, SketchyBar or Waybar.
+They work through a local socket that only your user account can open (a named pipe on Windows), never a network port. `tomatui status --json` works well in a status bar such as tmux, SketchyBar or Waybar.
 
 ## Spaces, projects and activities
 

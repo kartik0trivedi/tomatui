@@ -55,7 +55,7 @@ tomatui works with the mouse too: click a tab, a `[ Timer │ Track ]` or `[ Ove
 
 | Key | Action |
 | :--- | :--- |
-| `r` | Change the range |
+| `r` / `R` | Next / previous range |
 | `←` `→` | Filter by Space |
 | `i` | Switch Overview / Insights |
 | `↑` `↓` | Scroll Insights |

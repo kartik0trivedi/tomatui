@@ -125,8 +125,9 @@ def main() -> None:
             "--notes", rng.choice(NOTES),
         )
 
-    # Past 13 days: busy mornings, a quieter afternoon, light weekends.
-    for back in range(13, 0, -1):
+    # Past 60 days (so 30 Days, Year and All Time charts have shape): busy
+    # mornings, a quieter afternoon, light weekends.
+    for back in range(60, 0, -1):
         day = today - dt.timedelta(days=back)
         weekend = day.weekday() >= 5
         count = rng.randint(0, 2) if weekend else rng.randint(4, 8)

@@ -1,5 +1,9 @@
 # Screenshots for the tomatui book. Run via docs/demo/make-screenshots.sh,
 # which seeds the demo database and sets DEMO_DB / TOMATUI_SOCK first.
+#
+# Each Escape is followed by a pause: ESC plus a quick next key reads as Alt+key.
+# Every tab is captured before a timer starts, so History has no
+# in-progress row; the running-timer shots come last.
 
 Set Shell "bash"
 Set FontSize 16
@@ -18,10 +22,19 @@ Show
 # Time tab, ready to start
 Screenshot docs/src/images/time-idle.png
 
-# Start the timer and let it tick
-Space
-Sleep 3s
-Screenshot docs/src/images/time-running.png
+# Plan editor
+Type "t"
+Sleep 600ms
+Screenshot docs/src/images/plan-editor.png
+Escape
+Sleep 500ms
+
+# Space / project / activity picker
+Type "p"
+Sleep 600ms
+Screenshot docs/src/images/context-picker.png
+Escape
+Sleep 500ms
 
 # Projects
 Type "2"
@@ -50,15 +63,38 @@ Type "a"
 Sleep 800ms
 Screenshot docs/src/images/goal-editor.png
 Escape
+Sleep 500ms
 
 # Settings
 Type ","
 Sleep 800ms
 Screenshot docs/src/images/settings.png
 Escape
+Sleep 500ms
 
 # Help
 Type "?"
 Sleep 800ms
 Screenshot docs/src/images/help.png
 Escape
+Sleep 500ms
+
+# Countdown running
+Type "1"
+Sleep 400ms
+Space
+Sleep 3s
+Screenshot docs/src/images/time-running.png
+Escape
+# Let the "Stopped" status message clear before the Track shots
+Sleep 6s
+
+# Track mode, idle then running
+Type "m"
+Sleep 600ms
+Screenshot docs/src/images/track-idle.png
+Space
+Sleep 4s
+Screenshot docs/src/images/track-running.png
+Escape
+Sleep 500ms

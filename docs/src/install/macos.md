@@ -4,10 +4,10 @@
 
 ```bash
 # Apple Silicon (M1 and later). On an Intel Mac, use x86_64-apple-darwin.
-curl -LO https://github.com/kartik0trivedi/tomatui/releases/download/v0.5.0/tomatui-v0.5.0-aarch64-apple-darwin.tar.gz
-tar -xzf tomatui-v0.5.0-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/kartik0trivedi/tomatui/releases/download/v0.5.1/tomatui-v0.5.1-aarch64-apple-darwin.tar.gz
+tar -xzf tomatui-v0.5.1-aarch64-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
-mv tomatui-v0.5.0-aarch64-apple-darwin/tomatui ~/.local/bin/
+mv tomatui-v0.5.1-aarch64-apple-darwin/tomatui ~/.local/bin/
 tomatui --version
 ```
 

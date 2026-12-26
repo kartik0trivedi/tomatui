@@ -5,7 +5,7 @@
 In PowerShell:
 
 ```powershell
-$v = "v0.5.0"
+$v = "v0.5.1"
 $dir = "$env:LOCALAPPDATA\Programs\tomatui"
 Invoke-WebRequest "https://github.com/kartik0trivedi/tomatui/releases/download/$v/tomatui-$v-x86_64-pc-windows-msvc.zip" -OutFile tomatui.zip
 Expand-Archive tomatui.zip -DestinationPath $env:TEMP\tomatui -Force

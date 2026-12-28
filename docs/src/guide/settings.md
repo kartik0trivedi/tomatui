@@ -38,5 +38,6 @@ The themes are Catppuccin (Mocha, Macchiato, Frappé, Latte), Nord, Gruvbox Dark
 | Backups to Keep | 7 | How many daily snapshots to keep |
 | Lifecycle Hooks | None | How many hooks you have. Manage them with `tomatui hooks`; see [Hooks](../automation/hooks.md). |
 | Week Starts On | Monday | Which day weekly goals reset |
+| Updates | Manual | Press `Enter` or click to check GitHub for a newer release (zero telemetry, never automatic); press again to download, verify `SHA256SUMS`, and install. See [Updating](../install/updating.md). |
 
 Settings are stored in your database, so they move with it and come back if you restore a backup.

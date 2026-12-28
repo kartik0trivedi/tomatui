@@ -70,6 +70,7 @@ tomatui export --format json|csv|ics [--from …] [--to …] [--space S]
 | `tomatui mcp` | [Using tomatui with AI](mcp.md) |
 | `tomatui backup …` | [Backups](backups.md) |
 | `tomatui calendar …` | [Calendar feed](calendar.md) |
+| `tomatui update [--check]` | [Updating](../install/updating.md) |
 | `tomatui db-path` | [Where your data lives](../data.md) |
 
 ## Shell completions

@@ -1,6 +1,6 @@
 [package]
 name = "tomatui"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 description = "Pomodoro timer and time tracker for the terminal (TUI + CLI), with stats, goals, hooks and an MCP server for AI agents."
 homepage = "https://kartiktrivedi.in/tomatui/"

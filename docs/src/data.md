@@ -29,7 +29,7 @@ This is useful for keeping work and personal time apart, or trying things out on
 
 ## Privacy
 
-- tomatui never connects to the internet.
+- tomatui never connects to the internet on its own and sends zero telemetry. The only outbound request is when you explicitly check or install an update (`, Settings` → **Updates** or `tomatui update`), which sends a bare `HEAD` request with a static `User-Agent: tomatui` and verifies downloads against `SHA256SUMS`.
 - The [calendar feed](automation/calendar.md) and live control only listen on your own computer: `127.0.0.1` for the calendar, and a local socket for live control that only your user account can open (a named pipe on Windows). Neither is reachable from other computers.
 - The [MCP server](automation/mcp.md) only talks to the AI app that started it. What that app sends to its AI service is up to the app.
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-28
+
+### Added
+- **Zero-telemetry manual updates in Settings & CLI**:
+  - New **Updates** row in `, Settings`: press `Enter`/`Space` or click to check for a newer release, then press `Enter` or click again to download, verify `SHA256SUMS`, and atomically replace the binary in place.
+  - New `tomatui update [--check] [--json]` CLI subcommand (and updated `tomatui guide` / `tomatui guide --json`).
+  - Minimal-bandwidth `HEAD` redirect check against GitHub Releases (~300 bytes, static `User-Agent: tomatui`, zero background checks, zero version/OS/user telemetry, zero new crate dependencies).
+
 ## [0.5.1] - 2026-12-26
 
 ### Added

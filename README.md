@@ -6,7 +6,7 @@
   <a href="https://github.com/kartik0trivedi/tomatui/actions/workflows/ci.yml"><img src="https://github.com/kartik0trivedi/tomatui/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/unsafe%20code-0%25%20(forbid)-brightgreen.svg" alt="Zero unsafe code" /></a>
-  <a href="SECURITY.md"><img src="https://img.shields.io/badge/telemetry-0%25%20(100%25%20offline)-blueviolet.svg" alt="100% Offline" /></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/telemetry-0%25%20(offline--first)-blueviolet.svg" alt="Zero telemetry, offline-first" /></a>
   <a href="https://kartiktrivedi.in/tomatui/"><img src="https://img.shields.io/badge/docs-user%20guide-orange.svg" alt="User guide" /></a>
 </p>
 

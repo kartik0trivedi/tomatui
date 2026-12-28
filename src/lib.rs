@@ -17,3 +17,4 @@ pub mod term_osc;
 pub mod theme;
 pub mod timer;
 pub mod ui;
+pub mod updater;

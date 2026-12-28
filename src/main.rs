@@ -65,6 +65,7 @@ fn setup_panic_hook() {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    tomatui::updater::cleanup_old_binary();
     let normalized = normalize_shorthand_args(std::env::args());
     let cli = Cli::parse_from(normalized);
 

@@ -99,6 +99,30 @@ pub fn render(f: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
                 crate::goals::weekday_name(cfg.week_start)
             ),
         ),
+        (
+            "Updates",
+            match &app.update_status {
+                crate::updater::UpdateStatus::Idle => {
+                    format!("v{}  (Enter/click to check)", env!("CARGO_PKG_VERSION"))
+                }
+                crate::updater::UpdateStatus::Checking => "Checking…".to_string(),
+                crate::updater::UpdateStatus::UpToDate { version } => {
+                    format!("Up to date (v{})  (Enter to re-check)", version)
+                }
+                crate::updater::UpdateStatus::Available { latest, .. } => {
+                    format!("v{} available  (Enter/click to update)", latest)
+                }
+                crate::updater::UpdateStatus::Updating { target } => {
+                    format!("Downloading & verifying v{}…", target)
+                }
+                crate::updater::UpdateStatus::Updated { version } => {
+                    format!("Updated to v{} — restart tomatui", version)
+                }
+                crate::updater::UpdateStatus::Error(msg) => {
+                    format!("{}  (Enter to retry)", msg)
+                }
+            },
+        ),
     ];
     debug_assert_eq!(rows.len(), crate::app::SETTINGS_ROWS);
 

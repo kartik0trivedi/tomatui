@@ -139,7 +139,9 @@ pub struct ClickTargets {
 }
 
 /// Number of rows on the Settings screen (see `ui::settings_view`).
-pub const SETTINGS_ROWS: usize = 16;
+pub const SETTINGS_ROWS: usize = 17;
+/// Row index of the interactive "Updates" action in Settings.
+pub const SETTINGS_UPDATES_ROW: usize = 16;
 
 pub struct App {
     pub db: Database,
@@ -209,6 +211,9 @@ pub struct App {
     pub backup_settings: BackupSettings,
     /// (enabled, total) hooks, cached from the DB for the Settings screen.
     pub hooks_summary: (usize, usize),
+    /// Manual update check/install status for the Settings "Updates" row (never runs automatically).
+    pub update_status: crate::updater::UpdateStatus,
+    update_rx: Option<std::sync::mpsc::Receiver<crate::updater::UpdateOutcome>>,
     pub pending_delete: Option<PendingDelete>,
     pub status_message: Option<String>,
     pub status_ticks: usize,
@@ -297,6 +302,8 @@ impl App {
             settings_idx: 0,
             backup_settings: BackupSettings::default(),
             hooks_summary: (0, 0),
+            update_status: crate::updater::UpdateStatus::Idle,
+            update_rx: None,
             pending_delete: None,
             status_message: None,
             status_ticks: 0,
@@ -874,6 +881,7 @@ impl App {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_timer();
         self.tick_goals();
+        self.poll_update_worker();
         // Pick up `tomatui backup auto` / `tomatui hooks` changes made from the CLI.
         if self.active_tab == ActiveTab::Settings && self.tick_count.is_multiple_of(10) {
             self.refresh_settings_extras();
@@ -882,6 +890,97 @@ impl App {
             self.status_ticks -= 1;
             if self.status_ticks == 0 {
                 self.status_message = None;
+            }
+        }
+    }
+
+    fn poll_update_worker(&mut self) {
+        let Some(ref rx) = self.update_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(outcome) => {
+                self.update_rx = None;
+                match outcome {
+                    crate::updater::UpdateOutcome::Checked(Ok(info)) => {
+                        if info.update_available {
+                            self.set_status(format!(
+                                "Update v{} available — press Enter or click Updates to install",
+                                info.latest
+                            ));
+                            self.update_status = crate::updater::UpdateStatus::Available {
+                                latest: info.latest,
+                                url: info.url,
+                            };
+                        } else {
+                            self.set_status(format!(
+                                "You're on the latest version (v{})",
+                                info.current
+                            ));
+                            self.update_status = crate::updater::UpdateStatus::UpToDate {
+                                version: info.current,
+                            };
+                        }
+                    }
+                    crate::updater::UpdateOutcome::Checked(Err(err)) => {
+                        self.set_status(format!("Update check failed: {}", err));
+                        self.update_status = crate::updater::UpdateStatus::Error(err);
+                    }
+                    crate::updater::UpdateOutcome::Installed(Ok(res)) => {
+                        self.set_status(format!(
+                            "Updated v{} → v{} — restart tomatui to use the new version",
+                            res.from, res.to
+                        ));
+                        self.update_status =
+                            crate::updater::UpdateStatus::Updated { version: res.to };
+                    }
+                    crate::updater::UpdateOutcome::Installed(Err(err)) => {
+                        self.set_status(format!("Update failed: {}", err));
+                        self.update_status = crate::updater::UpdateStatus::Error(err);
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.update_status =
+                    crate::updater::UpdateStatus::Error("Update worker stopped".to_string());
+            }
+        }
+    }
+
+    /// Triggered only by explicit user action (Enter/Space/click on Settings -> Updates).
+    pub fn trigger_update_action(&mut self) {
+        use crate::updater::{UpdateOutcome, UpdateStatus};
+        if self.update_rx.is_some() {
+            return;
+        }
+        match &self.update_status {
+            UpdateStatus::Checking
+            | UpdateStatus::Updating { .. }
+            | UpdateStatus::Updated { .. } => {}
+            UpdateStatus::Available { latest, .. } => {
+                let target = latest.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.update_rx = Some(rx);
+                self.update_status = UpdateStatus::Updating {
+                    target: target.clone(),
+                };
+                self.set_status(format!("Downloading & verifying v{}…", target));
+                std::thread::spawn(move || {
+                    let res = crate::updater::install_update(&target);
+                    let _ = tx.send(UpdateOutcome::Installed(res));
+                });
+            }
+            UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Error(_) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.update_rx = Some(rx);
+                self.update_status = UpdateStatus::Checking;
+                self.set_status("Checking GitHub for updates…");
+                std::thread::spawn(move || {
+                    let res = crate::updater::check_for_update();
+                    let _ = tx.send(UpdateOutcome::Checked(res));
+                });
             }
         }
     }
@@ -1258,6 +1357,9 @@ impl App {
                         let idx = (row - self.click_targets.settings_list_area.y) as usize;
                         if idx < SETTINGS_ROWS {
                             self.settings_idx = idx;
+                            if idx == SETTINGS_UPDATES_ROW {
+                                self.trigger_update_action();
+                            }
                         }
                     }
                 }
@@ -1885,6 +1987,8 @@ impl App {
                     self.modal = ModalState::DbPathEditor {
                         buf: Database::display_short_path(self.db.path()),
                     };
+                } else if self.settings_idx == SETTINGS_UPDATES_ROW {
+                    self.trigger_update_action();
                 } else {
                     self.adjust_setting(1);
                 }

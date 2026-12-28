@@ -4,7 +4,7 @@
 
 `tomatui` is designed to be safe, local-first, and easy to audit:
 
-- **100% Offline & Zero Telemetry**: `tomatui` makes zero outbound network requests at runtime and contains no HTTP client, analytics, or telemetry dependencies.
+- **Offline-First & Zero Telemetry**: `tomatui` contains no HTTP client, analytics, or telemetry dependencies and never connects to the internet on its own. The only outbound network action is the **explicit, user-initiated** update check/install (`, Settings` → **Updates**, or `tomatui update [--check]`), which invokes system `curl` for a bare `HEAD` redirect check against GitHub Releases using a static `User-Agent: tomatui` (sending zero user, OS, or version data) and verifies any downloaded binary against `SHA256SUMS` before replacing the executable.
 - **Local-Only Data**: All projects, activities, sessions, and settings are stored exclusively in a local SQLite database on your machine. You can inspect its location (`tomatui db-path`), relocate it in Settings, export it (`tomatui export`), or delete it at any time.
 - **Memory Safety**: `unsafe_code = "forbid"` is enforced at the crate level in `Cargo.toml`.
 - **Local-Only Agent & Calendar Interfaces**:

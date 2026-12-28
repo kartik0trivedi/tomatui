@@ -202,6 +202,12 @@ pub enum Command {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Manually check for or install a newer release from GitHub (zero telemetry)
+    Update {
+        /// Only check whether a newer release exists without installing
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -456,6 +462,7 @@ const KNOWN_SUBCOMMANDS: &[&str] = &[
     "mcp",
     "goals",
     "insights",
+    "update",
     "help",
 ];
 
@@ -609,6 +616,47 @@ pub fn execute_cli(cli: Cli, db: &Database) -> Result<CliDispatch, String> {
                 println!("{}", serde_json::json!({ "db_path": p }));
             } else {
                 println!("{}", p);
+            }
+            Ok(CliDispatch::Handled)
+        }
+        Some(Command::Update { check }) => {
+            let info = crate::updater::check_for_update()?;
+            if check || !info.update_available {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&info).unwrap());
+                } else if info.update_available {
+                    println!(
+                        "tomatui v{} is available (you have v{})",
+                        info.latest, info.current
+                    );
+                    println!("Release notes: {}", info.url);
+                    println!("Update with  : {}", info.install_hint);
+                } else {
+                    println!("You're on the latest version (v{}).", info.current);
+                }
+                return Ok(CliDispatch::Handled);
+            }
+
+            if !json {
+                eprintln!(
+                    "Downloading and verifying tomatui v{} (SHA-256)…",
+                    info.latest
+                );
+            }
+            let installed = crate::updater::install_update(&info.latest)?;
+            if json {
+                print_json(&serde_json::json!({
+                    "updated": true,
+                    "from": installed.from,
+                    "to": installed.to,
+                    "exe_path": installed.exe_path,
+                    "url": info.url,
+                }));
+            } else {
+                println!(
+                    "Updated tomatui v{} → v{} ({})",
+                    installed.from, installed.to, installed.exe_path
+                );
             }
             Ok(CliDispatch::Handled)
         }
@@ -1883,6 +1931,10 @@ pub fn agent_guide_json(db: &Database) -> serde_json::Value {
             {
                 "command": "tomatui backup create [--out <PATH>]|list|restore <FILE> [--force]|auto [--on|--off] [--keep <N>] --json",
                 "description": "Create, list and restore consistent SQLite snapshots; daily automatic snapshots on TUI launch"
+            },
+            {
+                "command": "tomatui update [--check] [--json]",
+                "description": "Manually check for a newer GitHub release (minimal HEAD redirect, zero telemetry) or install the SHA-256 verified binary"
             }
         ]
     })
@@ -1946,6 +1998,7 @@ EOF
 - `tomatui backup create|list|restore <FILE>|auto --json` (SQLite snapshots)
 - `tomatui goals [list|add <daily|weekly> <TARGET>|remove|enable|disable] --json` (goals with live progress)
 - `tomatui insights [--range week] --json` (focus quality, peak hours, estimate accuracy)
+- `tomatui update [--check] [--json]` (manual zero-telemetry update check & SHA-256 verified install)
 "#,
         version = env!("CARGO_PKG_VERSION"),
         db_path = db.path().display()
@@ -2023,6 +2076,8 @@ mod tests {
             vec![
                 "tomatui", "events", "--type", "paused", "--limit", "20", "--json",
             ],
+            vec!["tomatui", "update", "--check", "--json"],
+            vec!["tomatui", "update"],
             vec![
                 "tomatui",
                 "sessions",

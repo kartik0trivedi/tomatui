@@ -164,6 +164,15 @@ fn test_all_tabs_and_modals_fit_cleanly_at_compact_and_standard_viewports() {
                     view.contains(&ver),
                     "Expected '{ver}' on Settings at {width}x{height}:\n{view}"
                 );
+                // Scroll to the Updates row and verify it renders cleanly without triggering network
+                app.settings_idx = tomatui::app::SETTINGS_UPDATES_ROW;
+                terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+                let scrolled = buffer_to_lines(&terminal).join("\n");
+                assert!(
+                    scrolled.contains("Updates") && scrolled.contains("Enter/click to check"),
+                    "Expected Updates row on Settings at {width}x{height}:\n{scrolled}"
+                );
+                app.settings_idx = 0;
             }
         }
 

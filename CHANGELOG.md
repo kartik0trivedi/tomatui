@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **No chimes after plugging in headphones**: if the output device went away while tomatui was running, every later chime was silent until a restart. Each chime now opens the current default output, and tries again if the device changes while it plays.
+- **Linux chimes follow the desktop's output**: chimes play through `pw-play` or `paplay` when installed, and fall back to ALSA.
+
 ## [0.5.2] - 2026-12-28
 
 ### Added

@@ -16,7 +16,7 @@ Then run the install command again. Or skip building entirely with a [prebuilt b
 
 ### Linux: `error while loading shared libraries: libasound.so.2`
 
-The prebuilt binary needs the ALSA runtime library: `alsa-lib` on Fedora and Arch, `libasound2` on Debian and Ubuntu.
+The prebuilt binary needs the ALSA runtime library: `alsa-lib` on Fedora and Arch, `libasound2t64` on Debian 13+ and Ubuntu 24.04+, and `libasound2` on older Debian and Ubuntu.
 
 ### `tomatui: command not found`
 
@@ -43,7 +43,16 @@ You probably have two copies. See [Updating](install/updating.md).
 ### No sound
 
 - Check that **Audio Chimes** is on in Settings.
-- On Linux, check that your sound server is running and the output isn't muted. tomatui plays through ALSA, which PipeWire and PulseAudio both provide.
+- If chimes stopped after you plugged in or unplugged headphones, restart tomatui. Versions up to 0.5.2 could go silent when the output device changed; update to a newer version to fix it.
+- On Linux, check that your sound server is running and the output isn't muted.
+- On Linux, install a player for your sound server. tomatui tries `pw-play`, then `paplay`, then ALSA:
+
+  | Distro | PipeWire | PulseAudio |
+  | :--- | :--- | :--- |
+  | Fedora / RHEL | `sudo dnf install pipewire-utils` | `sudo dnf install pulseaudio-utils` |
+  | Debian / Ubuntu | `sudo apt install pipewire-bin` | `sudo apt install pulseaudio-utils` |
+  | Arch | `sudo pacman -S pipewire-audio` | `sudo pacman -S libpulse` |
+
 - Over SSH there's no sound, because it would play on the remote machine.
 
 ### No desktop notifications

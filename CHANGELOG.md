@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Chimes after plugging in headphones**: each chime now opens the current default output device. Before, tomatui kept using the device from the first chime, so switching outputs while it was running could leave it silent until a restart.
+
 ## [0.5.2] - 2026-12-28
 
 ### Added

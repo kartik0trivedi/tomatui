@@ -1,8 +1,10 @@
 use crate::timer::PomodoroPhase;
+use rodio::Source;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 static AUDIO_MUTED: AtomicBool = AtomicBool::new(false);
 static AUDIO_WORKER: OnceLock<Mutex<Option<Sender<Vec<u8>>>>> = OnceLock::new();
@@ -16,20 +18,43 @@ fn spawn_worker() -> Sender<Vec<u8>> {
     let _ = std::thread::Builder::new()
         .name("tomatui-audio".to_string())
         .spawn(move || {
-            let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
-                for _ in rx {}
-                return;
-            };
             for wav in rx {
-                if let Ok(source) = rodio::Decoder::new(Cursor::new(wav)) {
-                    if let Ok(sink) = rodio::Sink::try_new(&handle) {
-                        sink.append(source);
-                        sink.sleep_until_end();
-                    }
-                }
+                play_wav(wav);
             }
         });
     tx
+}
+
+/// Plays one chime and returns whether it finished.
+///
+/// The output device is opened per chime, not once per run: a stream stays tied
+/// to the device it was opened on, so a kept one can go silent when headphones
+/// are plugged in or out. Opening it here also retries after a failed open.
+fn play_wav(wav: Vec<u8>) -> bool {
+    let Ok(source) = rodio::Decoder::new(Cursor::new(wav)) else {
+        return false;
+    };
+    let length = source.total_duration().unwrap_or(Duration::from_secs(2));
+    let Ok((_stream, handle)) = rodio::OutputStream::try_default() else {
+        return false;
+    };
+    let Ok(sink) = rodio::Sink::try_new(&handle) else {
+        return false;
+    };
+    sink.append(source);
+
+    // Not `sleep_until_end`: if the device disappears mid-chime it never
+    // returns, which would block every later chime.
+    let deadline = Instant::now() + length + Duration::from_secs(2);
+    while !sink.empty() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The last samples are still in the device buffer; closing now clips them.
+    std::thread::sleep(Duration::from_millis(250));
+    true
 }
 
 fn worker_sender() -> Sender<Vec<u8>> {
@@ -146,6 +171,15 @@ mod tests {
             assert_eq!(&wav[0..4], b"RIFF");
             assert_eq!(&wav[8..12], b"WAVE");
             assert!(rodio::Decoder::new(Cursor::new(wav)).is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn test_play_wav_reopens_device_each_time() {
+        let silence = encode_wav_pcm16(&[0; 4410], 44100);
+        for _ in 0..3 {
+            assert!(play_wav(silence.clone()));
         }
     }
 }

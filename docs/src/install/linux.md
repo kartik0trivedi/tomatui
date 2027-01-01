@@ -16,8 +16,13 @@ The binary needs the ALSA sound library at runtime. Most desktops already have i
 | Distro | Command |
 | :--- | :--- |
 | Fedora / RHEL | `sudo dnf install alsa-lib` |
-| Debian / Ubuntu | `sudo apt install libasound2` |
+| Debian 13+ / Ubuntu 24.04+ | `sudo apt install libasound2t64` |
+| Older Debian / Ubuntu | `sudo apt install libasound2` |
 | Arch | `sudo pacman -S alsa-lib` |
+
+### Sound
+
+Chimes play through `pw-play` (PipeWire) or `paplay` (PulseAudio) if either is installed, so they follow the output chosen in your desktop's sound settings. Otherwise tomatui uses ALSA's `default` device. If you hear nothing, see [No sound](../troubleshooting.md#no-sound).
 
 ## Build from source
 

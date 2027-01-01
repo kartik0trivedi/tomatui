@@ -19,17 +19,84 @@ fn spawn_worker() -> Sender<Vec<u8>> {
         .name("tomatui-audio".to_string())
         .spawn(move || {
             for wav in rx {
-                play_wav(wav);
+                play_chime(&wav);
             }
         });
     tx
 }
 
-/// Plays one chime and returns whether it finished.
+/// Plays a chime, trying again if the output device goes away underneath it.
 ///
-/// The output device is opened per chime, not once per run: a stream stays tied
-/// to the device it was opened on, so a kept one can go silent when headphones
-/// are plugged in or out. Opening it here also retries after a failed open.
+/// Plugging in headphones can remove the old device a moment before the new one
+/// is ready, so a failed attempt is worth repeating.
+fn play_chime(wav: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    if play_with_sound_server(wav) {
+        return true;
+    }
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if play_wav(wav.to_vec()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Plays through PipeWire's or PulseAudio's own player, which follows the
+/// desktop's chosen output even when the ALSA plugin for it isn't installed.
+/// Returns false if neither player worked, so the caller can use ALSA.
+#[cfg(target_os = "linux")]
+fn play_with_sound_server(wav: &[u8]) -> bool {
+    use std::io::Write;
+
+    // A file, because not every version of these players reads WAV from stdin.
+    let path = std::env::temp_dir().join(format!("tomatui-{}.wav", uuid::Uuid::new_v4()));
+    let written = std::fs::File::create_new(&path).and_then(|mut f| f.write_all(wav));
+    let played = written.is_ok()
+        && ["pw-play", "paplay"].iter().any(|player| {
+            run_with_timeout(
+                std::process::Command::new(player).arg(&path),
+                Duration::from_secs(5),
+            )
+        });
+    let _ = std::fs::remove_file(&path);
+    played
+}
+
+/// Runs a command quietly and returns whether it succeeded within `limit`.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn run_with_timeout(command: &mut std::process::Command, limit: Duration) -> bool {
+    use std::process::Stdio;
+
+    let Ok(mut child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+/// Plays one chime on the default output and returns whether it finished.
+///
+/// The device is opened per chime, not once per run. When a device goes away
+/// (on some machines, plugging in headphones removes the speakers) its stream
+/// dies but still accepts sounds, so a kept stream stays silent until restart.
 fn play_wav(wav: Vec<u8>) -> bool {
     let Ok(source) = rodio::Decoder::new(Cursor::new(wav)) else {
         return false;
@@ -181,5 +248,26 @@ mod tests {
         for _ in 0..3 {
             assert!(play_wav(silence.clone()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_run_with_timeout() {
+        use std::process::Command;
+
+        let limit = Duration::from_secs(5);
+        assert!(run_with_timeout(&mut Command::new("true"), limit));
+        assert!(!run_with_timeout(&mut Command::new("false"), limit));
+        assert!(!run_with_timeout(
+            &mut Command::new("tomatui-no-such-player"),
+            limit
+        ));
+
+        let started = Instant::now();
+        assert!(!run_with_timeout(
+            Command::new("sleep").arg("30"),
+            Duration::from_millis(100)
+        ));
+        assert!(started.elapsed() < limit);
     }
 }
